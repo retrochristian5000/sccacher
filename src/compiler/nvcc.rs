@@ -403,8 +403,8 @@ pub fn generate_compile_commands(
     let temp_dir = tempfile::Builder::new()
         .prefix("sccache_nvcc")
         .tempdir()
-        .unwrap()
-        .into_path();
+        .context("failed to create NVCC temporary directory")?
+        .keep();
 
     let mut arguments = vec![];
 
