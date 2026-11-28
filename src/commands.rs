@@ -437,14 +437,12 @@ where
 
 /// Return the signal that caused a process to exit from `status`.
 #[cfg(unix)]
-#[allow(dead_code)]
 fn status_signal(status: process::ExitStatus) -> Option<i32> {
     status.signal()
 }
 
 /// Not implemented for non-Unix.
 #[cfg(not(unix))]
-#[allow(dead_code)]
 fn status_signal(_status: process::ExitStatus) -> Option<i32> {
     None
 }

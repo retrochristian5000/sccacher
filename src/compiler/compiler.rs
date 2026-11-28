@@ -244,9 +244,8 @@ pub enum CompilerKind {
     Rust,
 }
 
-// Used for tests
-// Need to be consistent with `Language`
-#[allow(dead_code)]
+// Used for tests; must remain consistent with `Language`.
+#[cfg(test)]
 const EXPECTED_LANGUAGE_COUNT: usize = 21;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

@@ -425,9 +425,10 @@ mod tests {
         let target_path = tmpdir.path().join("test_file");
         std::fs::write(&target_path, b"test").unwrap();
         // The current Rust fs permissions API is kind of awkward...
-        let mut perm = tmpdir.path().metadata().unwrap().permissions();
+        let original_permissions = tmpdir.path().metadata().unwrap().permissions();
+        let mut perm = original_permissions.clone();
         perm.set_readonly(true);
-        std::fs::set_permissions(tmpdir.path(), perm.clone()).unwrap();
+        std::fs::set_permissions(tmpdir.path(), perm).unwrap();
         // Note that this doesn't guarantee that the a new file cannot be created anymore.
         // For example, as documented in `std::fs::Permissions::set_readonly`, the
         // `FILE_ATTRIBUTE_READONLY` attribute on Windows is entirely ignored for directories.
@@ -451,13 +452,8 @@ mod tests {
             "Extracted content should be correct"
         );
 
-        // `tempfile` needs us to reset permissions for cleanup to work
-        #[allow(
-            clippy::permissions_set_readonly_false,
-            reason = "The affected directory is immediately deleted with no security implications"
-        )]
-        perm.set_readonly(false);
-        std::fs::set_permissions(tmpdir.path(), perm).unwrap();
+        // Restore the exact original permissions before tempfile cleanup.
+        std::fs::set_permissions(tmpdir.path(), original_permissions).unwrap();
         tmpdir.close().unwrap();
     }
 
