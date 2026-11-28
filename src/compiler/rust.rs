@@ -48,7 +48,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
-use std::io::{self, Read};
+use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -493,9 +493,7 @@ where
     T: AsRef<Path>,
     U: AsRef<Path>,
 {
-    let mut f = fs::File::open(file.as_ref())?;
-    let mut deps = String::new();
-    f.read_to_string(&mut deps)?;
+    let deps = io::read_to_string(fs::File::open(file.as_ref())?)?;
     Ok((parse_dep_info(&deps, cwd), parse_env_dep_info(&deps), deps))
 }
 
@@ -2967,7 +2965,7 @@ mod test {
     use fs::File;
     use itertools::Itertools;
     use std::ffi::OsStr;
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::sync::{Arc, Mutex};
     use test_case::test_case;
 
@@ -3483,6 +3481,23 @@ LLVM version: 15.0.2
             .wait()
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_parse_dep_file_read_errors() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("foo.d");
+        assert!(parse_dep_file(&path, td.path()).is_err());
+
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(parse_dep_file(&path, td.path()).is_err());
+
+        let text = "foo: bar.rs\n";
+        fs::write(&path, text).unwrap();
+        let (files, env_deps, raw) = parse_dep_file(&path, td.path()).unwrap();
+        assert_eq!(files, vec![td.path().join("bar.rs")]);
+        assert!(env_deps.is_empty());
+        assert_eq!(raw, text);
     }
 
     #[test]

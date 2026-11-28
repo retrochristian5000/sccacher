@@ -28,7 +28,7 @@ use log::Level::Trace;
 use std::collections::HashMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -1255,12 +1255,13 @@ impl Iterator for ExpandIncludeFile<'_> {
             // back to invoking the compiler directly.
             //
             // [1]: https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html#Overall-Options
-            let mut contents = String::new();
-            let res = File::open(&file).and_then(|mut f| f.read_to_string(&mut contents));
-            if let Err(e) = res {
-                debug!("failed to read @-file `{}`: {}", file.display(), e);
-                return Some(arg);
-            }
+            let contents = match File::open(&file).and_then(io::read_to_string) {
+                Ok(contents) => contents,
+                Err(e) => {
+                    debug!("failed to read @-file `{}`: {}", file.display(), e);
+                    return Some(arg);
+                }
+            };
             let new_args = split_gnu_response_file_args(&contents);
             self.stack.extend(new_args.into_iter().rev());
         }
@@ -2714,6 +2715,17 @@ mod test {
                 stringvec!["-c", "foo.cpp", "-fmodules", "-o", "foo.o"],
                 false
             )
+        );
+    }
+
+    #[test]
+    fn test_response_file_invalid_utf8_preserves_argument() {
+        let td = tempfile::tempdir().unwrap();
+        fs::write(td.path().join("args"), [0xff, 0xfe]).unwrap();
+        let args = ovec!["@args", "-c", "foo.c"];
+        assert_eq!(
+            ExpandIncludeFile::new(td.path(), &args).collect::<Vec<_>>(),
+            args
         );
     }
 

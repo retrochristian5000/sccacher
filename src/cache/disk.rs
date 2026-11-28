@@ -126,8 +126,14 @@ impl Storage for DiskCache {
         let key = key.to_owned();
 
         self.pool
-            .spawn_blocking(
-                move || match lru.lock().unwrap().get_or_init()?.get(&path) {
+            .spawn_blocking(move || {
+                // Open the entry and update recency under the lock. Reading
+                // the owned file must not block other cache lookups.
+                let result = {
+                    let mut cache = lru.lock().unwrap();
+                    cache.get_or_init()?.get(&path)
+                };
+                match result {
                     Ok(mut io) => {
                         let mut data = Vec::new();
                         io.read_to_end(&mut data)?;
@@ -143,8 +149,8 @@ impl Storage for DiskCache {
                         Err(e.into())
                     }
                     Err(_) => unreachable!(),
-                },
-            )
+                }
+            })
             .await?
     }
 

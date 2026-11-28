@@ -27,7 +27,7 @@ use serde::{
 #[cfg(test)]
 use serial_test::serial;
 use std::env;
-use std::io::{Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::result::Result as StdResult;
 use std::str::FromStr;
@@ -810,7 +810,7 @@ pub struct FileConfig {
 // config exists but doesn't parse then something is wrong - return an error.
 pub fn try_read_config_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     debug!("Attempting to read config file at {:?}", path);
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(f) => f,
         Err(e) => {
             debug!("Couldn't open config file: {}", e);
@@ -818,14 +818,13 @@ pub fn try_read_config_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T
         }
     };
 
-    let mut string = String::new();
-    match file.read_to_string(&mut string) {
-        Ok(_) => (),
+    let string = match io::read_to_string(file) {
+        Ok(string) => string,
         Err(e) => {
             warn!("Failed to read config file: {}", e);
             return Ok(None);
         }
-    }
+    };
 
     let res = if path.extension().is_some_and(|e| e == "json") {
         serde_json::from_str(&string)
