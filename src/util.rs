@@ -1595,6 +1595,24 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn test_base64_url_safe_wire_format() {
+        use super::BASE64_URL_SAFE_ENGINE;
+        use base64::Engine as _;
+
+        for (input, encoded) in [
+            (&b""[..], ""),
+            (&b"f"[..], "Zg"),
+            (&b"fo"[..], "Zm8"),
+            (&b"foo"[..], "Zm9v"),
+            (&[0xfb, 0xff][..], "-_8"),
+        ] {
+            assert_eq!(BASE64_URL_SAFE_ENGINE.encode(input), encoded);
+            assert_eq!(BASE64_URL_SAFE_ENGINE.decode(encoded).unwrap(), input);
+        }
+        assert!(BASE64_URL_SAFE_ENGINE.decode("Zg==").is_err());
+    }
+
+    #[test]
     fn test_resolve_compiler_avoiding_ccache_filters_path() {
         use std::env;
 
