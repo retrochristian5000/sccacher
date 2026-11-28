@@ -202,7 +202,9 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     flag!("--precompile-reduced-bmi", ModuleOnlyFlag),
     take_arg!("--rocm-path", PathBuf, Concatenated(b'='), PassThroughPath),
     take_arg!("--save-stats", OsString, Concatenated(b'='), TooHard),
-    take_arg!("--serialize-diagnostics", OsString, Separated, PassThrough),
+    // Serialized diagnostics are a separate output artifact. Do not cache
+    // until both compilation and cache replay can reproduce it.
+    take_arg!("--serialize-diagnostics", OsString, Separated, TooHard),
     take_arg!("--symbol-graph-dir", OsString, Concatenated(b'='), TooHard),
     take_arg!("--target", OsString, Separated, PassThrough),
     take_arg!("--vfsoverlay", PathBuf, CanBeSeparated, PreprocessorArgumentPath), // same as -ivfsoverlay
@@ -224,6 +226,7 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     // PCH generation can serialize hidden macro/AST state that -E does not
     // describe; compile it directly rather than replaying cached PCH bytes.
     flag!("-emit-pch", TooHardFlag),
+    take_arg!("-fauto-profile", PathBuf, Concatenated(b'='), ExtraHashFile),
     flag!("-fbuiltin-module-map", TooHardFlag),
     take_arg!("-fcodegen-data-generate", OsString, Concatenated(b'='), TooHard),
     flag!("-fcolor-diagnostics", DiagnosticsColorFlag),
@@ -257,9 +260,13 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     flag!("-fprebuilt-implicit-modules", TooHardFlag),
     take_arg!("-fprebuilt-module-path", OsString, Concatenated, TooHard),
     flag!("-fprofile-instr-generate", ProfileGenerate),
+    // The joined form must not bypass profile-generation bookkeeping.
+    take_arg!("-fprofile-instr-generate=", OsString, Concatenated, TooHard),
     // Note: the PathBuf argument is optional
     take_arg!("-fprofile-instr-use", PathBuf, Concatenated(b'='), ClangProfileUse),
+    take_arg!("-fprofile-list", PathBuf, Concatenated(b'='), ExtraHashFile),
     take_arg!("-fprofile-remapping-file", PathBuf, Concatenated(b'='), ExtraHashFile),
+    take_arg!("-fprofile-sample-use", PathBuf, Concatenated(b'='), ExtraHashFile),
     // Note: this overrides the -fprofile-use option in gcc.rs.
     take_arg!("-fprofile-use", PathBuf, Concatenated(b'='), ClangProfileUse),
     take_arg!("-frandomize-layout-seed-file", PathBuf, Concatenated(b'='), ExtraHashFile),
@@ -290,6 +297,8 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     take_arg!("-parallel-jobs", OsString, Concatenated(b'='), Unhashed),
     take_arg!("-plugin-arg", OsString, Concatenated(b'-'), PassThrough),
     take_arg!("-save-stats", OsString, Concatenated(b'='), TooHard),
+    take_arg!("-serialize-diagnostic-file", OsString, Separated, TooHard),
+    take_arg!("-serialize-diagnostics", OsString, Separated, TooHard),
     take_arg!("-target", OsString, Separated, PassThrough),
     flag!("-verify", PreprocessorArgumentFlag),
     flag!("-verify-pch", PassThroughFlag),
@@ -1373,6 +1382,43 @@ mod test {
     }
 
     #[test]
+    fn test_profile_file_arguments_are_hashed() {
+        let cwd = std::env::current_dir().unwrap();
+        for (flag, path) in [
+            ("-fprofile-sample-use=sample.prof", "sample.prof"),
+            ("-fauto-profile=sample.prof", "sample.prof"),
+            ("-fprofile-list=instrument.list", "instrument.list"),
+        ] {
+            let a = parses!("-c", "foo.c", "-o", "foo.o", flag);
+            assert_eq!(a.common_args, vec![OsString::from(flag)]);
+            assert_eq!(a.extra_hash_files, vec![cwd.join(path)]);
+        }
+    }
+
+    #[test]
+    fn test_glib_compile_and_link_flags() {
+        let a = parses!(
+            "-c", "foo.c", "-o", "foo.o", "-Werror=implicit-function-declaration",
+            "-Werror=pointer-sign", "-fno-strict-aliasing", "-std=gnu11"
+        );
+        assert_eq!(
+            a.common_args,
+            ovec![
+                "-Werror=implicit-function-declaration",
+                "-Werror=pointer-sign",
+                "-fno-strict-aliasing",
+                "-std=gnu11"
+            ]
+        );
+        assert!(matches!(
+            parse_arguments_(stringvec![
+                "foo.c", "-o", "foo", "-Wl,-z,nodelete", "-fuse-ld=lld"
+            ]),
+            CompilerArguments::NotCompilation
+        ));
+    }
+
+    #[test]
     fn test_parse_arguments_too_hard() {
         for (extra, reason) in [
             (&["--analyze"][..], "--analyze"),
@@ -1382,6 +1428,11 @@ mod test {
             (&["--embed-dir=/tmp/embed"], "--embed-dir"),
             (&["--save-stats"], "--save-stats"),
             (&["--save-stats=obj"], "--save-stats"),
+            (&["--serialize-diagnostics", "foo.dia"], "--serialize-diagnostics"),
+            (&["-serialize-diagnostics", "foo.dia"], "-serialize-diagnostics"),
+            (&["-Xclang", "-serialize-diagnostic-file", "-Xclang", "foo.dia"], "-serialize-diagnostic-file"),
+            (&["-fprofile-generate=profiles"], "-fprofile-generate="),
+            (&["-fprofile-instr-generate=profiles/foo.profraw"], "-fprofile-instr-generate="),
             (&["--symbol-graph-dir=/tmp/sg"], "--symbol-graph-dir"),
             (&["-MJ", "compile_commands.json"], "-MJ"),
             (&["-dependency-dot", "deps.dot"], "-dependency-dot"),

@@ -241,6 +241,9 @@ counted_array!(pub static ARGS: [ArgInfo<ArgData>; _] = [
     take_arg!("-fplugin", OsString, Concatenated(b'='), TooHard),
     flag!("-fprofile-arcs", ProfileGenerate),
     flag!("-fprofile-generate", ProfileGenerate),
+    // Explicit profile directories need the same profiling treatment as the
+    // bare flag. Bypass the cache until that joined form is supported.
+    take_arg!("-fprofile-generate=", OsString, Concatenated, TooHard),
     take_arg!("-fprofile-use", OsString, Concatenated, TooHard),
     flag!("-frepo", TooHardFlag),
     flag!("-fstack-usage", TooHardFlag),
