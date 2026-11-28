@@ -85,6 +85,9 @@ jobs:
       - name: Check encoding compatibility
         run: cargo test --locked --no-default-features --lib test_base64_url_safe_wire_format
 
+      - name: Check core dump resource-limit policy
+        run: cargo test --locked --no-default-features --lib test_core_dump_limit_preserves_hard_limit
+
       - name: Check pathname normalization offsets
         run: cargo test --locked --no-default-features --lib test_pathname_positions_inline_and_spill
 

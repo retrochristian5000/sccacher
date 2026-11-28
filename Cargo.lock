@@ -3764,6 +3764,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.4",
  "rouille",
+ "rustix 1.1.5",
  "rustls-native-certs",
  "semver",
  "serde",

@@ -983,6 +983,28 @@ fn close_inherited_fds(preserve: &[std::os::unix::io::RawFd]) {
     }
 }
 
+/// Enable core dumps only up to the existing hard limit; never request
+/// an elevated hard limit that an unprivileged process cannot set.
+#[cfg(unix)]
+fn core_dump_limit(limit: rustix::process::Rlimit) -> rustix::process::Rlimit {
+    rustix::process::Rlimit {
+        current: limit.maximum,
+        maximum: limit.maximum,
+    }
+}
+
+#[cfg(unix)]
+fn enable_core_dumps() -> rustix::io::Result<()> {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    let current = getrlimit(Resource::Core);
+    let desired = core_dump_limit(current);
+    if desired != current {
+        setrlimit(Resource::Core, desired)?;
+    }
+    Ok(())
+}
+
 /// Pipe `cmd`'s stdio to `/dev/null`, unless a specific env var is set.
 ///
 /// `preserve_fds` lists descriptors the caller opened before daemonizing and
@@ -1011,18 +1033,15 @@ pub fn daemonize(preserve_fds: &[std::os::unix::io::RawFd]) -> Result<()> {
     // In order to assist with debugging crashes of the server we configure our
     // rlimit to allow runtime dumps and we also install a signal handler for
     // segfaults which at least prints out what just happened.
-    unsafe {
-        match env::var("SCCACHE_ALLOW_CORE_DUMPS") {
-            Ok(ref val) if val == "1" => {
-                let rlim = libc::rlimit {
-                    rlim_cur: libc::RLIM_INFINITY,
-                    rlim_max: libc::RLIM_INFINITY,
-                };
-                libc::setrlimit(libc::RLIMIT_CORE, &rlim);
-            }
-            _ => {}
+    if env::var("SCCACHE_ALLOW_CORE_DUMPS").as_deref() == Ok("1") {
+        if let Err(error) = enable_core_dumps() {
+            log::warn!("could not enable requested sccache core dumps: {error}");
+        } else if rustix::process::getrlimit(rustix::process::Resource::Core).current == Some(0) {
+            log::warn!("sccache core dumps are disabled by the process hard limit");
         }
+    }
 
+    unsafe {
         PREV_SIGSEGV = Box::into_raw(Box::new(mem::zeroed::<libc::sigaction>()));
         PREV_SIGBUS = Box::into_raw(Box::new(mem::zeroed::<libc::sigaction>()));
         PREV_SIGILL = Box::into_raw(Box::new(mem::zeroed::<libc::sigaction>()));
@@ -1041,22 +1060,17 @@ pub fn daemonize(preserve_fds: &[std::os::unix::io::RawFd]) -> Result<()> {
         _info: *mut libc::siginfo_t,
         _ptr: *mut libc::c_void,
     ) {
-        use std::fmt::{Result, Write};
-
-        struct Stderr;
-
-        impl Write for Stderr {
-            fn write_str(&mut self, s: &str) -> Result {
-                unsafe {
-                    let bytes = s.as_bytes();
-                    libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len());
-                    Ok(())
-                }
-            }
-        }
+        // The crash path must not allocate, acquire a Rust stdio lock, or
+        // format a message. Keep the original signal disposition intact.
+        let message: &[u8] = match signum {
+            libc::SIGSEGV => b"sccache: SIGSEGV received\n",
+            libc::SIGBUS => b"sccache: SIGBUS received\n",
+            libc::SIGILL => b"sccache: SIGILL received\n",
+            _ => b"sccache: unexpected fatal signal received\n",
+        };
 
         unsafe {
-            let _ = writeln!(Stderr, "signal {} received", signum);
+            libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len());
 
             // Configure the old handler and then resume the program. This'll
             // likely go on to create a runtime dump if one's configured to be
@@ -1598,6 +1612,26 @@ mod tests {
     use std::ffi::{OsStr, OsString};
     use std::path::Path;
 
+    #[cfg(unix)]
+    #[test]
+    fn test_core_dump_limit_preserves_hard_limit() {
+        use super::core_dump_limit;
+        use rustix::process::Rlimit;
+
+        for (current, maximum) in [
+            (Some(0), Some(0)),
+            (Some(0), Some(4096)),
+            (Some(4096), Some(4096)),
+            (Some(0), None),
+            (None, None),
+        ] {
+            let original = Rlimit { current, maximum };
+            let desired = core_dump_limit(original);
+            assert_eq!(desired.maximum, original.maximum);
+            assert_eq!(desired.current, original.maximum);
+        }
+    }
+
     #[test]
     fn test_base64_url_safe_wire_format() {
         use super::BASE64_URL_SAFE_ENGINE;
@@ -1894,6 +1928,8 @@ mod tests {
 
     #[test]
     fn test_pathname_positions_inline_and_spill() {
+        use super::pathname_positions;
+
         assert!(pathname_positions(b"").next().is_none());
         assert_eq!(
             pathname_positions(b"-I/path").collect::<Vec<_>>(),
