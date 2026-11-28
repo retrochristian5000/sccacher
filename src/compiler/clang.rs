@@ -205,8 +205,6 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     take_arg!("-MJ", OsString, CanBeSeparated, TooHard),
     take_arg!("-MQ", OsString, CanBeSeparated, DepTarget),
     take_arg!("-MT", OsString, CanBeSeparated, DepTarget),
-    flag!("-Wno-unknown-cuda-version", PassThroughFlag),
-    flag!("-Wno-unused-parameter", PassThroughFlag),
     take_arg!("-Xclang", OsString, Separated, XClang),
     take_arg!("-add-plugin", OsString, Separated, PassThrough),
     take_arg!("-debug-info-kind", OsString, Concatenated(b'='), PassThrough),
@@ -1424,6 +1422,40 @@ mod test {
                 "-Wno-pedantic"
             ]
         );
+    }
+
+    #[test]
+    fn test_warning_templates_do_not_consume_values_or_forwarding_options() {
+        let a = parses!(
+            "-Werror=whp-future-warning",
+            "-Wno-error=whp-future-warning",
+            "-Wno-whp-future-warning",
+            "-Wwhp-future-warning=42",
+            "-Werror=",
+            "-W",
+            "-Wa,-fatal-warnings",
+            "-Wl,--fatal-warnings",
+            "-Wp,-DFOO=1",
+            "-c",
+            "foo.c",
+            "-o",
+            "foo.o"
+        );
+        assert_eq!(
+            a.common_args,
+            ovec![
+                "-Werror=whp-future-warning",
+                "-Wno-error=whp-future-warning",
+                "-Wno-whp-future-warning",
+                "-Wwhp-future-warning=42",
+                "-Werror=",
+                "-W",
+                "-Wa,-fatal-warnings",
+                "-Wl,--fatal-warnings"
+            ]
+        );
+        assert_eq!(a.preprocessor_args, ovec!["-Wp,-DFOO=1"]);
+        assert_eq!(a.input, PathBuf::from("foo.c"));
     }
 
     #[test]

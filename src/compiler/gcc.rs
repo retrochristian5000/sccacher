@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::compiler::args::*;
+use crate::compiler::warnings::{self, WarningOption};
 use crate::compiler::c::{ArtifactDescriptor, CCompilerImpl, CCompilerKind, ParsedArguments};
 use crate::compiler::{
     CCompileCommand, Cacheable, ColorMode, CompileCommand, CompilerArguments, Language,
@@ -379,26 +380,37 @@ where
         // changing preprocessed bytes. They also cross argument groups when
         // we reconstruct the command. Until both properties are accounted for,
         // let the original driver invocation handle them without caching.
-        let is_warning_control = |value: &str| {
-            value.starts_with("-W") || matches!(value, "-w" | "-pedantic" | "-pedantic-errors")
-        };
         match arg.get_data() {
             Some(PreprocessorArgument(value)) if arg.flag_str() == Some("-Wp") => {
-                if value.to_string_lossy().split(',').any(is_warning_control) {
+                if value
+                    .to_string_lossy()
+                    .split(',')
+                    .any(|part| warnings::classify(part).is_some())
+                {
                     cannot_cache!("forwarded warning options");
                 }
             }
-            Some(PreprocessorArgument(value))
-                if arg.flag_str() == Some("-Xpreprocessor") =>
-            {
-                if is_warning_control(&value.to_string_lossy()) {
+            Some(PreprocessorArgument(value)) if arg.flag_str() == Some("-Xpreprocessor") => {
+                if warnings::classify(&value.to_string_lossy()).is_some() {
                     cannot_cache!("forwarded warning options");
                 }
             }
-            Some(XClang(value)) if is_warning_control(&value.to_string_lossy()) => {
+            Some(XClang(value)) if warnings::classify(&value.to_string_lossy()).is_some() => {
                 cannot_cache!("forwarded warning options");
             }
             _ => {}
+        }
+
+        // Match diagnostic families rather than maintain a list of compiler
+        // warning names. Keep the original OsString and its position among
+        // common arguments. Known special cases (e.g. GCC pedantic handling)
+        // continue through the existing argument table.
+        if let Argument::UnknownFlag(ref flag) = arg
+            && warnings::classify(&flag.to_string_lossy())
+                .is_some_and(|option| option != WarningOption::ToolForwarding)
+        {
+            common_args.push(flag.clone());
+            continue;
         }
 
         match arg.get_data() {
