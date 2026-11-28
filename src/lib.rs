@@ -41,6 +41,8 @@ mod cmdline;
 mod commands;
 mod compiler;
 pub mod config;
+#[cfg(unix)]
+mod crash_signal;
 pub mod dist;
 mod jobserver;
 pub mod lru_disk_cache;

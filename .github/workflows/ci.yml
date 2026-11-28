@@ -97,6 +97,9 @@ jobs:
       - name: Check archive hash compatibility
         run: cargo test --locked --no-default-features --lib test_archive_hash_preserves_member_digest
 
+      - name: Check native signal disposition and Darwin SDK ABI
+        run: cargo test --locked --no-default-features --lib test_sigaction_
+
       - name: Check core dump resource-limit policy
         run: cargo test --locked --no-default-features --lib test_core_dump_limit_preserves_hard_limit
 

@@ -1044,7 +1044,6 @@ fn enable_core_dumps() -> rustix::io::Result<()> {
 pub fn daemonize(preserve_fds: &[std::os::unix::io::RawFd]) -> Result<()> {
     use daemonix::Daemonize;
     use std::env;
-    use std::mem;
 
     match env::var("SCCACHE_NO_DAEMON") {
         Ok(ref val) if val == "1" => {}
@@ -1054,10 +1053,6 @@ pub fn daemonize(preserve_fds: &[std::os::unix::io::RawFd]) -> Result<()> {
     }
 
     close_inherited_fds(preserve_fds);
-
-    static mut PREV_SIGSEGV: *mut libc::sigaction = std::ptr::null_mut();
-    static mut PREV_SIGBUS: *mut libc::sigaction = std::ptr::null_mut();
-    static mut PREV_SIGILL: *mut libc::sigaction = std::ptr::null_mut();
 
     // We don't have a parent process any more once we've reached this point,
     // which means that no one's probably listening for our exit status.
@@ -1072,47 +1067,10 @@ pub fn daemonize(preserve_fds: &[std::os::unix::io::RawFd]) -> Result<()> {
         }
     }
 
-    unsafe {
-        PREV_SIGSEGV = Box::into_raw(Box::new(mem::zeroed::<libc::sigaction>()));
-        PREV_SIGBUS = Box::into_raw(Box::new(mem::zeroed::<libc::sigaction>()));
-        PREV_SIGILL = Box::into_raw(Box::new(mem::zeroed::<libc::sigaction>()));
-        let mut new: libc::sigaction = mem::zeroed();
-        new.sa_sigaction = (handler as *const libc::c_void).expose_provenance();
-        new.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
-        libc::sigaction(libc::SIGSEGV, &new, &mut *PREV_SIGSEGV);
-        libc::sigaction(libc::SIGBUS, &new, &mut *PREV_SIGBUS);
-        libc::sigaction(libc::SIGILL, &new, &mut *PREV_SIGILL);
-    }
-
-    return Ok(());
-
-    extern "C" fn handler(
-        signum: libc::c_int,
-        _info: *mut libc::siginfo_t,
-        _ptr: *mut libc::c_void,
-    ) {
-        // The crash path must not allocate, acquire a Rust stdio lock, or
-        // format a message. Keep the original signal disposition intact.
-        let message: &[u8] = match signum {
-            libc::SIGSEGV => b"sccache: SIGSEGV received\n",
-            libc::SIGBUS => b"sccache: SIGBUS received\n",
-            libc::SIGILL => b"sccache: SIGILL received\n",
-            _ => b"sccache: unexpected fatal signal received\n",
-        };
-
-        unsafe {
-            libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len());
-
-            // Configure the old handler and then resume the program. This'll
-            // likely go on to create a runtime dump if one's configured to be
-            // created.
-            match signum {
-                libc::SIGBUS => libc::sigaction(signum, &*PREV_SIGBUS, std::ptr::null_mut()),
-                libc::SIGILL => libc::sigaction(signum, &*PREV_SIGILL, std::ptr::null_mut()),
-                _ => libc::sigaction(signum, &*PREV_SIGSEGV, std::ptr::null_mut()),
-            };
-        }
-    }
+    // This runs before the daemon starts its async runtime. In particular,
+    // do not replace Rust's existing stack-overflow or host crash handlers.
+    crate::crash_signal::install();
+    Ok(())
 }
 
 /// This is a no-op on Windows.
