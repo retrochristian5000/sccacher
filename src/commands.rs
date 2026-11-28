@@ -15,7 +15,7 @@
 use crate::cache::{IpcStorage, storage_from_config};
 use crate::client::{ServerConnection, connect_to_server, connect_with_retry};
 use crate::cmdline::{Command, StatsFormat};
-use crate::compiler::{ColorMode, is_rmeta_artifact_notification};
+use crate::compiler::{ColorMode, is_lld, is_rmeta_artifact_notification};
 use crate::config::{Config, default_disk_cache_dir};
 use crate::jobserver::Client;
 use crate::mock_command::{CommandChild, CommandCreatorSync, ProcessCommandCreator, RunCommand};
@@ -451,7 +451,11 @@ fn status_signal(_status: process::ExitStatus) -> Option<i32> {
 /// Use the conventional shell exit status without treating a failed compile
 /// as a successful cache operation.
 fn report_compiler_signal(signal: i32, stderr: &mut dyn Write) -> Result<i32> {
-    writeln!(stderr, "sccache: compiler terminated by signal {signal}")?;
+    report_process_signal("compiler", signal, stderr)
+}
+
+fn report_process_signal(tool: &str, signal: i32, stderr: &mut dyn Write) -> Result<i32> {
+    writeln!(stderr, "sccache: {tool} terminated by signal {signal}")?;
     if (1..=127).contains(&signal) {
         Ok(128 + signal)
     } else {
@@ -780,6 +784,30 @@ where
 
 /// Run `cmd` and return the process exit status.
 pub fn run_command(cmd: Command) -> Result<i32> {
+    // LLD is a linker, not a cacheable compiler. Preserve its invocation name
+    // (including symlink aliases), streams and inherited environment. Do not
+    // probe it as a C/Rust compiler or require a cache daemon.
+    if let Command::Compile {
+        exe, cmdline, cwd, ..
+    } = &cmd
+        && is_lld(Path::new(exe))
+    {
+        let executable = which_in(exe, env::var_os("PATH"), cwd)?;
+        debug!("Running LLD directly: {}", executable.display());
+        let status = process::Command::new(&executable)
+            .args(cmdline)
+            .current_dir(cwd)
+            .status()
+            .with_context(|| format!("Failed to execute linker {}", executable.display()))?;
+        return if let Some(code) = status.code() {
+            Ok(code)
+        } else if let Some(signal) = status_signal(status) {
+            report_process_signal("linker", signal, &mut io::stderr())
+        } else {
+            bail!("Linker exited without an exit code or signal")
+        };
+    }
+
     // Config isn't required for all commands, but if it's broken then we should flag
     // it early and loudly.
     let config = &Config::load()?;

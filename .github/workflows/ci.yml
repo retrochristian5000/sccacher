@@ -77,6 +77,9 @@ jobs:
       - name: Check local Rust hash and compilation command
         run: cargo test --locked --no-default-features --lib test_generate_hash_key
 
+      - name: Check LLD direct execution
+        run: cargo test --locked --no-default-features --test lld
+
   toml_format:
     runs-on: ubuntu-latest
     steps:
