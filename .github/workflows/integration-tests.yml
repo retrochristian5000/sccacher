@@ -26,7 +26,7 @@ jobs:
 
       - name: Build
         run: |
-          cargo build --all-features
+          cargo build --locked --all-features
 
       - uses: actions/upload-artifact@v7
         with:
@@ -106,7 +106,7 @@ jobs:
         run: chmod +x ${SCCACHE_PATH}
 
       - name: Test
-        run: cargo clean && cargo build
+        run: cargo clean && cargo build --locked
 
       - name: Output
         run: |
@@ -115,7 +115,7 @@ jobs:
           ${SCCACHE_PATH} --show-stats | grep gha
 
       - name: Test Twice for Cache Read
-        run: cargo clean && cargo build
+        run: cargo clean && cargo build --locked
 
       - name: Output
         run: |
@@ -144,7 +144,7 @@ jobs:
           target: $TARGET
 
       - name: Build
-        run: cargo build --bin sccache --target $env:TARGET --features=vendored-openssl
+        run: cargo build --locked --bin sccache --target $env:TARGET --features=vendored-openssl
 
       - name: Compile MSVC (no cache)
         shell: bash
@@ -258,7 +258,7 @@ jobs:
 
       - name: Build & setup librandomize_readdir
         run: |
-          cargo build -p randomize_readdir
+          cargo build --locked -p randomize_readdir
 
       - uses: actions/download-artifact@v8
         with:
@@ -322,7 +322,7 @@ jobs:
 
       - name: Build sccache
         run: |
-          cargo build
+          cargo build --locked
 
       - name: Start server
         run: ${SCCACHE_PATH} --start-server

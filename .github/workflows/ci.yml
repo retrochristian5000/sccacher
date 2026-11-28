@@ -35,6 +35,14 @@ jobs:
       - name: Check
         run: cargo ${{ matrix.cargo_cmd }}
 
+  check_cargo_commands:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+      - name: Verify POSIX Cargo command routing
+        run: sh scripts/test-extratest.sh
+
   check_features:
     runs-on: ubuntu-latest
     strategy:

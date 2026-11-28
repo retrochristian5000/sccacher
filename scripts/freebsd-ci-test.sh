@@ -76,9 +76,9 @@ build_and_test_project()
 	cd "$base"
 	FAULT=0
 	export RUSTFLAGS="-C debuginfo=0"
-	cargo build --features "dist-client,dist-server" || FAULT=1
+	cargo build --locked --features "dist-client,dist-server" || FAULT=1
 	echo "#### testing sccache (cargo)"
-	cargo test --features "dist-client,dist-server" -- \
+	cargo test --locked --features "dist-client,dist-server" -- \
 	  --test-threads 1 || FAULT=1
 	unset RUSTFLAGS
 	if [ "$FAULT" -eq 0 ]; then
