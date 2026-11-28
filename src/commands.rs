@@ -449,6 +449,18 @@ fn status_signal(_status: process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// Report a compiler signal consistently across server and local execution.
+/// Use the conventional shell exit status without treating a failed compile
+/// as a successful cache operation.
+fn report_compiler_signal(signal: i32, stderr: &mut dyn Write) -> Result<i32> {
+    writeln!(stderr, "sccache: compiler terminated by signal {signal}")?;
+    if (1..=127).contains(&signal) {
+        Ok(128 + signal)
+    } else {
+        Ok(2)
+    }
+}
+
 /// Handle `response`, the output from running a compile on the server.
 /// Return the compiler exit status.
 fn handle_compile_finished(
@@ -500,10 +512,9 @@ fn handle_compile_finished(
         trace!("compiler exited with status {}", ret);
         Ok(ret)
     } else if let Some(signal) = response.signal {
-        println!("sccache: Compiler killed by signal {}", signal);
-        Ok(-2)
+        report_compiler_signal(signal, stderr)
     } else {
-        println!("sccache: Missing compiler exit status!");
+        writeln!(stderr, "sccache: missing compiler exit status")?;
         Ok(-3)
     }
 }
@@ -656,13 +667,14 @@ where
         output.status
     };
 
-    Ok(status.code().unwrap_or_else(|| {
-        if let Some(sig) = status_signal(status) {
-            println!("sccache: Compile terminated by signal {}", sig);
-        }
-        // Arbitrary.
-        2
-    }))
+    if let Some(code) = status.code() {
+        Ok(code)
+    } else if let Some(signal) = status_signal(status) {
+        report_compiler_signal(signal, stderr)
+    } else {
+        writeln!(stderr, "sccache: missing compiler exit status")?;
+        Ok(2)
+    }
 }
 
 /// Drop `.rmeta` artifact notification lines from `stderr`
@@ -1025,6 +1037,76 @@ mod test {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn test_server_compiler_signal_is_reported_on_stderr() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let response = CompileFinished {
+            signal: Some(11),
+            stderr: b"clang diagnostic\n".to_vec(),
+            ..CompileFinished::default()
+        };
+
+        let code = handle_compile_finished(response, &mut stdout, &mut stderr).unwrap();
+
+        assert_eq!(code, 139);
+        assert!(stdout.is_empty());
+        assert_eq!(
+            stderr,
+            b"clang diagnostic\nsccache: compiler terminated by signal 11\n"
+        );
+    }
+
+    #[test]
+    fn test_server_normal_compiler_exit_is_preserved() {
+        for code in [0, 1, 42] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let response = CompileFinished {
+                retcode: Some(code),
+                ..CompileFinished::default()
+            };
+            assert_eq!(
+                handle_compile_finished(response, &mut stdout, &mut stderr).unwrap(),
+                code
+            );
+            assert!(stdout.is_empty());
+            assert!(stderr.is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_local_compiler_signal_matches_server_status() {
+        let mut runtime = make_runtime();
+        let client = Client::new_num(1);
+        let creator = Arc::new(Mutex::new(MockCommandCreator::new(&client)));
+        creator
+            .lock()
+            .unwrap()
+            .next_command_spawns(Ok(MockChild::new(exit_status(11), "", "")));
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = handle_compile_result(
+            creator,
+            &mut runtime,
+            CompileResponse::UnhandledCompile,
+            None,
+            false,
+            Path::new("cc"),
+            vec![OsString::from("foo.c")],
+            Path::new("/"),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+
+        assert_eq!(code, 139);
+        assert!(stdout.is_empty());
+        assert_eq!(stderr, b"sccache: compiler terminated by signal 11\n");
     }
 
     /// A `Connection` that immediately returns EOF on reads and discards writes.
