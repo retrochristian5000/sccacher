@@ -43,6 +43,8 @@ mod compiler;
 pub mod config;
 #[cfg(unix)]
 mod crash_signal;
+#[cfg(target_os = "macos")]
+mod darwin_mcontext;
 pub mod dist;
 mod jobserver;
 pub mod lru_disk_cache;

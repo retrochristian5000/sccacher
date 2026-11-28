@@ -104,6 +104,10 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo test --locked --no-default-features --lib test_siginfo_
 
+      - name: Check Darwin machine context layout and bounds
+        if: runner.os == 'macOS'
+        run: cargo test --locked --no-default-features --lib test_mcontext_
+
       - name: Check core dump resource-limit policy
         run: cargo test --locked --no-default-features --lib test_core_dump_limit_preserves_hard_limit
 

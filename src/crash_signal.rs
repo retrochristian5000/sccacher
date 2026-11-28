@@ -79,11 +79,10 @@ fn signal_number(value: libc::c_int, buffer: &mut [u8; 12]) -> &[u8] {
 extern "C" fn diagnostic_with_info(
     signal: libc::c_int,
     info: *mut libc::siginfo_t,
-    _context: *mut libc::c_void,
+    context: *mut libc::c_void,
 ) {
     // SAFETY: SA_SIGINFO supplies a live native siginfo_t for this callback.
-    // Do not access the context, the signal-value union, or fields whose
-    // meaning depends on the signal's origin. Read only the common prefix.
+    // Read only its common prefix, not signal-specific union fields.
     unsafe {
         if !info.is_null() && (*info).si_signo == signal {
             let code = (*info).si_code;
@@ -98,6 +97,16 @@ extern "C" fn diagnostic_with_info(
             line[end] = b'\n';
             libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), end + 1);
         }
+    }
+    // SAFETY: Darwin's SA_SIGINFO callback supplies a live ucontext_t.
+    // Inspect its metadata only; never dereference or modify machine registers.
+    let context_message = unsafe { crate::darwin_mcontext::describe(context) };
+    unsafe {
+        libc::write(
+            libc::STDERR_FILENO,
+            context_message.as_ptr().cast(),
+            context_message.len(),
+        );
     }
     diagnostic(signal);
 }
@@ -181,7 +190,15 @@ mod tests {
         assert_eq!(output.status.signal(), Some(libc::SIGUSR1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("diagnostic signal received"));
         #[cfg(target_os = "macos")]
-        assert!(String::from_utf8_lossy(&output.stderr).contains("original signal code "));
+        {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("original signal code "));
+            assert!(
+                stderr.contains("machine context: base-sized")
+                    || stderr.contains("machine context: extended"),
+                "{stderr}"
+            );
+        }
     }
 
     #[test]
