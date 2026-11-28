@@ -266,6 +266,7 @@ pub struct Rust {
     /// The path to the rustc executable.
     executable: PathBuf,
     /// The host triple for this rustc.
+    #[cfg(feature = "dist-client")]
     host: String,
     /// The verbose version for this rustc.
     ///
@@ -305,6 +306,7 @@ pub struct RustHasher {
     /// The path to the rustc executable, not the rustup proxy.
     executable: PathBuf,
     /// The host triple for this rustc.
+    #[cfg(feature = "dist-client")]
     host: String,
     /// The version for this rustc.
     version: String,
@@ -385,8 +387,10 @@ pub struct RustCompilation {
     /// The path to the rustc executable, not the rustup proxy.
     executable: PathBuf,
     /// The host triple for this rustc.
+    #[cfg(feature = "dist-client")]
     host: String,
     /// The sysroot for this rustc
+    #[cfg(feature = "dist-client")]
     sysroot: PathBuf,
     /// The `--print=target-libdir` of this rustc, i.e. `$libdir/rustlib/$target/lib`.
     #[cfg(feature = "dist-client")]
@@ -396,15 +400,18 @@ pub struct RustCompilation {
     rlib_dep_reader: Option<Arc<RlibDepReader>>,
     /// All arguments passed to rustc
     arguments: Vec<Argument<ArgData>>,
-    /// The compiler inputs.
+    /// The compiler inputs for distributed compilation.
+    #[cfg(feature = "dist-client")]
     inputs: Vec<PathBuf>,
     /// The compiler outputs.
     outputs: HashMap<String, ArtifactDescriptor>,
     /// The directories searched for rlibs
+    #[cfg(feature = "dist-client")]
     crate_link_paths: Vec<PathBuf>,
     /// The crate name being compiled.
     crate_name: String,
     /// The crate types that will be generated
+    #[cfg(feature = "dist-client")]
     crate_types: CrateTypes,
     /// The current working directory
     cwd: PathBuf,
@@ -653,13 +660,15 @@ impl Rust {
     where
         T: CommandCreatorSync,
     {
-        // Taken from Cargo
-        let host = rustc_verbose_version
+        // Taken from Cargo. Validate the version output on every build,
+        // but retain the host triple only for distributed compilation.
+        let _host = rustc_verbose_version
             .lines()
             .find(|l| l.starts_with("host: "))
             .map(|l| &l[6..])
-            .context("rustc verbose version didn't have a line for `host:`")?
-            .to_string();
+            .context("rustc verbose version didn't have a line for `host:`")?;
+        #[cfg(feature = "dist-client")]
+        let host = _host.to_owned();
 
         // it's fine to use the `executable` directly no matter if proxied or not
         let mut cmd = creator.new_command_sync(&executable);
@@ -744,7 +753,6 @@ impl Rust {
             let (sysroot, _target_libdir, libs) = sysroot_and_libs.await?;
             hash_all(&libs, &pool).await.map(move |digests| Rust {
                 executable,
-                host,
                 version: rustc_verbose_version.to_string(),
                 sysroot,
                 compiler_shlibs_digests: digests,
@@ -788,6 +796,7 @@ where
         match parse_arguments(arguments, cwd) {
             CompilerArguments::Ok(args) => CompilerArguments::Ok(Box::new(RustHasher {
                 executable: self.executable.clone(), // if rustup exists, this must already contain the true resolved compiler path
+                #[cfg(feature = "dist-client")]
                 host: self.host.clone(),
                 version: self.version.clone(),
                 sysroot: self.sysroot.clone(),
@@ -1768,6 +1777,11 @@ where
             outputs,
         )?;
 
+        // Local compilation needs the digests, not the paths used to obtain
+        // them. Distributed compilation retains the paths for packaging.
+        #[cfg(not(feature = "dist-client"))]
+        drop((source_files, abs_externs, abs_staticlibs));
+
         // If you change any of the inputs to the hash, you should change `CACHE_VERSION`.
         let mut m = Digest::new();
         // Hash inputs:
@@ -1996,6 +2010,7 @@ where
             ));
         }
 
+        #[cfg(feature = "dist-client")]
         let inputs = source_files
             .into_iter()
             .chain(abs_externs)
@@ -2006,15 +2021,20 @@ where
             key: m.finish(),
             compilation: Box::new(RustCompilation {
                 executable: self.executable.clone(),
+                #[cfg(feature = "dist-client")]
                 host: self.host.clone(),
+                #[cfg(feature = "dist-client")]
                 sysroot: self.sysroot.clone(),
                 #[cfg(feature = "dist-client")]
                 target_libdir: self.target_libdir.clone(),
                 arguments,
+                #[cfg(feature = "dist-client")]
                 inputs,
                 outputs,
+                #[cfg(feature = "dist-client")]
                 crate_link_paths: self.parsed_args.crate_link_paths.clone(),
                 crate_name: self.parsed_args.crate_name.clone(),
+                #[cfg(feature = "dist-client")]
                 crate_types: self.parsed_args.crate_types.clone(),
                 cwd,
                 env_vars,
@@ -2058,18 +2078,15 @@ impl<T: CommandCreatorSync> Compilation<T> for RustCompilation {
             ref crate_name,
             ref cwd,
             ref env_vars,
+            #[cfg(feature = "dist-client")]
             ref host,
+            #[cfg(feature = "dist-client")]
             ref sysroot,
             ..
         } = *self;
 
-        // Ignore unused variables
         #[cfg(not(feature = "dist-client"))]
-        {
-            let _ = path_transformer;
-            let _ = host;
-            let _ = sysroot;
-        }
+        let _ = path_transformer;
 
         trace!("[{}]: compile", crate_name);
 
@@ -3867,6 +3884,7 @@ proc_macro false
         emit.insert("metadata".to_string());
         let mut hasher = Box::new(RustHasher {
             executable: "rustc".into(),
+            #[cfg(feature = "dist-client")]
             host: "x86-64-unknown-unknown-unknown".to_owned(),
             version: TEST_RUSTC_VERSION.to_string(),
             sysroot: f.tempdir.path().join("sysroot"),
@@ -3973,6 +3991,16 @@ proc_macro false
         let mut out = res.compilation.outputs().map(|k| k.key).collect::<Vec<_>>();
         out.sort();
         assert_eq!(out, vec!["foo.a", "foo.rlib", "foo.rmeta"]);
+
+        #[cfg(not(feature = "dist-client"))]
+        {
+            let (_, dist_command, cacheable) = res
+                .compilation
+                .generate_compile_commands(&mut dist::PathTransformer::new(), false)
+                .unwrap();
+            assert!(dist_command.is_none());
+            assert_eq!(cacheable, Cacheable::Yes);
+        }
     }
 
     #[test]
@@ -3986,6 +4014,7 @@ proc_macro false
             .collect();
         let mut hasher = Box::new(RustHasher {
             executable: "rustc".into(),
+            #[cfg(feature = "dist-client")]
             host: "x86-64-unknown-unknown-unknown".to_owned(),
             version: TEST_RUSTC_VERSION.to_string(),
             sysroot: f.tempdir.path().join("sysroot"),
@@ -4086,6 +4115,7 @@ foo.rs:
         pre_func(f.tempdir.path()).expect("Failed to execute pre_func");
         let mut hasher = Box::new(RustHasher {
             executable: "rustc".into(),
+            #[cfg(feature = "dist-client")]
             host: "x86-64-unknown-unknown-unknown".to_owned(),
             version: TEST_RUSTC_VERSION.to_string(),
             sysroot: f.tempdir.path().join("sysroot"),
