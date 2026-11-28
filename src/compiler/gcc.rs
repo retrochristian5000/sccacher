@@ -13,12 +13,12 @@
 // limitations under the License.
 
 use crate::compiler::args::*;
-use crate::compiler::warnings::{self, WarningOption};
 use crate::compiler::c::{ArtifactDescriptor, CCompilerImpl, CCompilerKind, ParsedArguments};
 use crate::compiler::{
     CCompileCommand, Cacheable, ColorMode, CompileCommand, CompilerArguments, Language,
     SingleCompileCommand, clang,
 };
+use crate::compiler::warnings::{self, WarningOption};
 use crate::mock_command::{CommandCreatorSync, RunCommand};
 use crate::util::{OsStrExt, run_input_output};
 use crate::{counted_array, dist};

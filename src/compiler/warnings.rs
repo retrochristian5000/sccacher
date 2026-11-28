@@ -33,7 +33,7 @@ pub(super) fn classify(arg: &str) -> Option<WarningOption> {
         "-Werror" | "-pedantic-errors" => Some(Promote),
         "-Wno-error" => Some(Demote),
         "-pedantic" => Some(Enable),
-        _ if ["-Wa,", "-Wl,", "-Wp,"].iter().any(|prefix| arg.starts_with(prefix)) => {
+        _ if arg.starts_with("-Wa,") || arg.starts_with("-Wl,") || arg.starts_with("-Wp,") => {
             Some(ToolForwarding)
         }
         _ if arg.starts_with("-Werror=") => Some(Promote),
@@ -72,7 +72,14 @@ mod tests {
             assert_eq!(classify(arg), Some(expected), "{arg}");
         }
 
-        for arg in ["", "foo.c", "-DWARNING=1", "-fdiagnostics-color", "--", "-Xclang"] {
+        for arg in [
+            "",
+            "foo.c",
+            "-DWARNING=1",
+            "-fdiagnostics-color",
+            "--",
+            "-Xclang",
+        ] {
             assert_eq!(classify(arg), None, "{arg}");
         }
     }
