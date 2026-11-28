@@ -266,6 +266,11 @@ dist-tests = ["dist-client", "dist-server"]
 exclude = ["tests/test-crate"]
 members = ["tests/integration/randomize_readdir"]
 
+# Share one stable FFI provider across sccache and its registry dependencies.
+# The fork's main branch is a 1.0 prerelease; retain the compatible 0.2 ABI.
+[patch.crates-io]
+libc = { git = "https://github.com/retrochristian5000/libc-RUST.git", rev = "ef0906e20828777175f65caa7e681a0ce33c559a" }
+
 [[bench]]
 harness = false
 name = "sccache_bench"

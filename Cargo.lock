@@ -1989,8 +1989,7 @@ dependencies = [
 [[package]]
 name = "libc"
 version = "0.2.189"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+source = "git+https://github.com/retrochristian5000/libc-RUST.git?rev=ef0906e20828777175f65caa7e681a0ce33c559a#ef0906e20828777175f65caa7e681a0ce33c559a"
 
 [[package]]
 name = "libm"

@@ -76,6 +76,9 @@ jobs:
       - name: Verify locked TAR provider
         run: python3 scripts/test-tar-provider.py
 
+      - name: Verify shared stable libc provider
+        run: python3 scripts/test-libc-provider.py
+
       - name: Check locked local-cache build
         run: cargo check --locked --no-default-features --bin sccache
 
