@@ -33,6 +33,8 @@ mod test;
 #[macro_use]
 pub mod errors;
 
+#[cfg(unix)]
+mod archive_mapping;
 pub mod cache;
 mod client;
 mod cmdline;

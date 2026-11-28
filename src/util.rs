@@ -407,35 +407,17 @@ pub async fn hash_all_archives(
 ) -> Result<Vec<String>> {
     let start = time::Instant::now();
     let count = files.len();
-    let iter = files.iter().map(|path| {
-        let path = path.clone();
-        pool.spawn_blocking(move || -> Result<String> {
-            let mut m = Digest::new();
-            let archive_file = File::open(&path)
-                .with_context(|| format!("Failed to open file for hashing: {:?}", path))?;
-            let archive_mmap =
-                unsafe { memmap2::MmapOptions::new().map_copy_read_only(&archive_file)? };
-
-            if let Ok(fat) = MachOFatFile32::parse(&*archive_mmap) {
-                for arch in fat.arches() {
-                    hash_regular_archive(&mut m, arch.data(&*archive_mmap)?)?;
-                }
-            } else if let Ok(fat) = MachOFatFile64::parse(&*archive_mmap) {
-                for arch in fat.arches() {
-                    hash_regular_archive(&mut m, arch.data(&*archive_mmap)?)?;
-                }
-            } else {
-                // Not a FatHeader at all, regular archive.
-                hash_regular_archive(&mut m, &archive_mmap)?;
-            }
-
-            Ok(m.finish())
-        })
-    });
-
-    let mut hashes = futures::future::try_join_all(iter).await?;
-    if let Some(i) = hashes.iter().position(|res| res.is_err()) {
-        return Err(hashes.swap_remove(i).unwrap_err());
+    // Anonymous snapshots may occupy the entire archive in resident memory.
+    // Bound simultaneous archive reads rather than spawning every file at once.
+    let mut hashes = Vec::with_capacity(count);
+    for batch in files.chunks(2) {
+        let iter = batch.iter().map(|path| {
+            let path = path.clone();
+            pool.spawn_blocking(move || hash_archive(&path))
+        });
+        for hash in futures::future::try_join_all(iter).await? {
+            hashes.push(hash?);
+        }
     }
 
     trace!(
@@ -443,7 +425,56 @@ pub async fn hash_all_archives(
         count,
         fmt_duration_as_secs(&start.elapsed())
     );
-    Ok(hashes.into_iter().map(|res| res.unwrap()).collect())
+    Ok(hashes)
+}
+
+fn hash_archive(path: &Path) -> Result<String> {
+    let archive_file =
+        File::open(path).with_context(|| format!("Failed to open file for hashing: {path:?}"))?;
+
+    #[cfg(unix)]
+    let mapping = {
+        let mut archive_file = archive_file;
+        let before = archive_file.metadata()?;
+        if !before.is_file() {
+            bail!("Not a regular archive file: {path:?}");
+        }
+        let mapping = crate::archive_mapping::ArchiveMapping::read_from(
+            &mut archive_file,
+            before.len(),
+        )
+        .with_context(|| format!("Failed to snapshot archive for hashing: {path:?}"))?;
+        let after = archive_file.metadata()?;
+        if before.len() != after.len() || before.modified()? != after.modified()? {
+            bail!("Archive changed while being read: {path:?}");
+        }
+        mapping
+    };
+    #[cfg(unix)]
+    let data = mapping.as_bytes();
+
+    #[cfg(not(unix))]
+    let mapping = {
+        // Retain the established non-Unix backend.
+        // SAFETY: the caller requires stable compiler archives while hashing.
+        unsafe { memmap2::MmapOptions::new().map_copy_read_only(&archive_file)? }
+    };
+    #[cfg(not(unix))]
+    let data = &mapping[..];
+
+    let mut digest = Digest::new();
+    if let Ok(fat) = MachOFatFile32::parse(data) {
+        for arch in fat.arches() {
+            hash_regular_archive(&mut digest, arch.data(data)?)?;
+        }
+    } else if let Ok(fat) = MachOFatFile64::parse(data) {
+        for arch in fat.arches() {
+            hash_regular_archive(&mut digest, arch.data(data)?)?;
+        }
+    } else {
+        hash_regular_archive(&mut digest, data)?;
+    }
+    Ok(digest.finish())
 }
 
 fn hash_regular_archive(m: &mut Digest, data: &[u8]) -> Result<()> {
@@ -1611,6 +1642,22 @@ mod tests {
     use super::{Digest, OsStrExt, TimeMacroFinder, resolve_compiler_avoiding_wrapper};
     use std::ffi::{OsStr, OsString};
     use std::path::Path;
+
+    #[test]
+    fn test_archive_hash_preserves_member_digest() {
+        use super::hash_archive;
+        use std::io::Write;
+
+        // One regular ar member with a three-byte payload and alignment pad.
+        let bytes = b"!<arch>\nmember.o/       0           0     0     100644  3         `\nabc\n";
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(bytes).unwrap();
+        file.flush().unwrap();
+        let mut expected = Digest::new();
+        expected.update(b"member.o");
+        expected.update(b"abc");
+        assert_eq!(hash_archive(file.path()).unwrap(), expected.finish());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -85,6 +85,12 @@ jobs:
       - name: Check encoding compatibility
         run: cargo test --locked --no-default-features --lib test_base64_url_safe_wire_format
 
+      - name: Check archive mapping ownership and length validation
+        run: cargo test --locked --no-default-features --lib test_archive_mapping_
+
+      - name: Check archive hash compatibility
+        run: cargo test --locked --no-default-features --lib test_archive_hash_preserves_member_digest
+
       - name: Check core dump resource-limit policy
         run: cargo test --locked --no-default-features --lib test_core_dump_limit_preserves_hard_limit
 
