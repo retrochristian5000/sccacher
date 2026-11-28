@@ -961,11 +961,12 @@ where
 
     // Like ccache, one pass per architecture so each output sees the macros that
     // target defines. No dist line markers: multi-arch is never distributed.
-    // The passes run concurrently and would all write the same depfile and
-    // diagnostics, so only the last one does, which is also what clang leaves
-    // behind for a multi-arch compilation.
+    // Run the architecture passes sequentially within one compiler job.
+    // Concurrent passes multiply Clang's memory use and retain every output
+    // until all children complete. Only the final pass writes the shared
+    // depfile and diagnostics, matching the multi-arch compiler behavior.
     let archs = parsed_args.archs();
-    let (last, others) = archs
+    let (_, others) = archs
         .split_last()
         .expect("a multi-arch compilation has several architectures");
     let writing_no_file = ParsedArguments {
@@ -974,31 +975,20 @@ where
         preprocessor_args: without_output_files(&parsed_args.preprocessor_args),
         ..parsed_args.clone()
     };
-    let passes = futures::future::join_all(
-        others
-            .iter()
-            .map(|arch| {
-                run_pass(
-                    &writing_no_file,
-                    &[ARCH_FLAG.into(), (*arch).clone()],
-                    false,
-                )
-            })
-            .chain(std::iter::once(run_pass(
-                parsed_args,
-                &[ARCH_FLAG.into(), (*last).clone()],
-                false,
-            ))),
-    )
-    .await;
     let mut output = process::Output {
         status: Default::default(),
         stdout: vec![],
         stderr: vec![],
     };
     let mut failed = None;
-    for (arch, pass) in archs.iter().zip(passes) {
-        let mut pass = match pass {
+    for (index, arch) in archs.iter().enumerate() {
+        let pass_args = if index == others.len() {
+            parsed_args
+        } else {
+            &writing_no_file
+        };
+        let arch_args = [ARCH_FLAG.into(), (*arch).clone()];
+        let mut pass = match run_pass(pass_args, &arch_args, false).await {
             Ok(pass) => pass,
             Err(e) => match e.downcast::<ProcessError>() {
                 Ok(ProcessError(mut pass)) => {
@@ -2353,9 +2343,17 @@ mod test {
     #[test]
     fn test_preprocess_failing_arch_pass() {
         let archs = ["x86_64", "arm64", "arm64e"];
-        let (output, passes) = preprocess_archs(&archs, |args: &[OsString]| {
+        #[cfg(unix)]
+        let failure = 1 << 8;
+        #[cfg(not(unix))]
+        let failure = 1;
+        let (output, passes) = preprocess_archs(&archs, move |args: &[OsString]| {
             if args.iter().any(|a| a == "arm64") {
-                Ok(MockChild::new(exit_status(1), "partial", "arm64 error\n"))
+                Ok(MockChild::new(
+                    exit_status(failure),
+                    "partial",
+                    "arm64 error\n",
+                ))
             } else {
                 let arch = if args.iter().any(|a| a == "arm64e") {
                     "arm64e"
@@ -2371,11 +2369,34 @@ mod test {
         });
         assert_eq!(passes.len(), 3);
         let ProcessError(output) = output.unwrap_err().downcast::<ProcessError>().unwrap();
-        assert_eq!(output.status, exit_status(1));
+        assert_eq!(output.status, exit_status(failure));
         assert_eq!(
             output.stderr,
             b"x86_64 warning\narm64 error\narm64e warning\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_preprocess_multiarch_preserves_signal_status() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let (result, passes) = preprocess_archs(&["x86_64", "arm64"], |args| {
+            if args.iter().any(|a| a == "arm64") {
+                Ok(MockChild::new(
+                    exit_status(11),
+                    "partial",
+                    "arm64 preprocessor crashed\n",
+                ))
+            } else {
+                answer_arch(args)
+            }
+        });
+
+        assert_eq!(passes.len(), 2);
+        let ProcessError(output) = result.unwrap_err().downcast::<ProcessError>().unwrap();
+        assert_eq!(output.status.signal(), Some(11));
+        assert_eq!(output.stderr, b"arm64 preprocessor crashed\n");
     }
 
     #[test]
