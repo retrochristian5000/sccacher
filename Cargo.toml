@@ -272,6 +272,17 @@ test = false
 [lints]
 workspace = true
 
+# Shared rustc diagnostics for production crates and workspace test helpers.
+# Keep warnings visible without making optional-feature builds fail on
+# pre-existing warnings; CI may impose stricter levels for tested targets.
+[workspace.lints.rust]
+deprecated = "warn"
+unexpected_cfgs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_imports = "warn"
+unused_must_use = "warn"
+unused_unsafe = "warn"
+
 [workspace.lints.clippy]
 cloned_instead_of_copied = "warn"
 cloned_ref_to_slice_refs = "warn"

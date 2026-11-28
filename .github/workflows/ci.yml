@@ -63,9 +63,13 @@ jobs:
         uses: ./.github/actions/rust-toolchain
         with:
           toolchain: "1.91.0"
+          components: clippy
 
       - name: Check locked local-cache build
         run: cargo check --locked --no-default-features --bin sccache
+
+      - name: Lint locked local-cache build
+        run: cargo clippy --locked --no-default-features --lib --bin sccache
 
       - name: Check encoding compatibility
         run: cargo test --locked --no-default-features --lib test_base64_url_safe_wire_format
