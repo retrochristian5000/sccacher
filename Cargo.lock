@@ -4267,9 +4267,8 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tar"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22692a6476a21fa75fdfc11d452fda482af402c008cdbaf3476414e122040973"
+version = "0.4.46"
+source = "git+https://github.com/retrochristian5000/Rust-TAR.git?rev=e0127f17781a00f460330373a79196e3b5e30d56#e0127f17781a00f460330373a79196e3b5e30d56"
 dependencies = [
  "filetime",
  "libc",

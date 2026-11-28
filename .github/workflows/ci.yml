@@ -73,6 +73,9 @@ jobs:
           toolchain: "1.91.0"
           components: clippy
 
+      - name: Verify locked TAR provider
+        run: python3 scripts/test-tar-provider.py
+
       - name: Check locked local-cache build
         run: cargo check --locked --no-default-features --bin sccache
 
