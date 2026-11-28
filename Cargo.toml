@@ -99,6 +99,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = ">=1.0, <1.0.147" # zmij (used in 1.0.147+) requires Rust 1.84+
 sha2 = { version = "0.10.8", optional = true }
 shlex = "2.0.1"
+smallvec = "1.15.1"
 strip-ansi-escapes = "0.2"
 tar = { version = "0.4.46", git = "https://github.com/retrochristian5000/Rust-TAR.git", rev = "e0127f17781a00f460330373a79196e3b5e30d56" }
 tempfile = "3.27.0"

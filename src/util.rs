@@ -20,6 +20,7 @@ use fs_err as fs;
 use object::read::archive::ArchiveFile;
 use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -1421,7 +1422,10 @@ fn pathname_positions(arg: &[u8]) -> impl Iterator<Item = usize> + '_ {
         .filter(|(_, b)| **b == b'=')
         .map(|(i, _)| i + 1);
 
-    let mut positions: Vec<usize> = std::iter::once(0).chain(glued).chain(equals).collect();
+    // Most compiler options contain only a few possible pathname starts.
+    // Keep those offsets inline, without imposing a limit on long options.
+    let mut positions: SmallVec<[usize; 8]> =
+        std::iter::once(0).chain(glued).chain(equals).collect();
     positions.sort_unstable();
     positions.dedup();
     positions.into_iter().filter(move |&p| p < arg.len())
@@ -1886,6 +1890,30 @@ mod tests {
         assert_eq!(tested_cases, (alphabet.len() + 1).pow(3) - 1);
         let empty_result = super::ascii_unescape_default(&[]).unwrap();
         assert!(empty_result.is_empty(), "{:?}", empty_result);
+    }
+
+    #[test]
+    fn test_pathname_positions_inline_and_spill() {
+        assert!(pathname_positions(b"").next().is_none());
+        assert_eq!(
+            pathname_positions(b"-I/path").collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        // The glued option and the first '=' may contribute adjacent
+        // offsets. Preserve both and retain the original ordering.
+        assert_eq!(
+            pathname_positions(b"-Dname=/path").collect::<Vec<_>>(),
+            vec![0, 6, 7]
+        );
+        let long = b"a=b=c=d=e=f=g=h=i=j=k=l=m";
+        let expected: Vec<_> = std::iter::once(0)
+            .chain(long.iter().enumerate().filter_map(|(i, &b)| {
+                (b == b'=').then_some(i + 1)
+            }))
+            .collect();
+        assert!(expected.len() > 8);
+        assert_eq!(pathname_positions(long).collect::<Vec<_>>(), expected);
+        assert_eq!(pathname_positions(b"a=").collect::<Vec<_>>(), vec![0]);
     }
 
     #[test]
