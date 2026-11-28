@@ -36,14 +36,70 @@ fn install_if_default(signal: libc::c_int) -> io::Result<bool> {
     if unsafe { libc::sigemptyset(&mut action.sa_mask) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // A one-argument C handler matches sa_handler when SA_SIGINFO is clear.
-    // Use the native alternate stack if one is already installed.
-    action.sa_sigaction = (diagnostic as *const ()).expose_provenance();
+    // Darwin delivers the original siginfo before default-signal redelivery.
+    // Keep the one-argument callback on other Unix targets.
     action.sa_flags = libc::SA_ONSTACK | libc::SA_RESTART;
+    #[cfg(target_os = "macos")]
+    {
+        action.sa_sigaction = (diagnostic_with_info as *const ()).expose_provenance();
+        action.sa_flags |= libc::SA_SIGINFO;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        action.sa_sigaction = (diagnostic as *const ()).expose_provenance();
+    }
     if unsafe { libc::sigaction(signal, &action, ptr::null_mut()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(true)
+}
+
+// Convert a signed C integer into a caller-owned buffer without allocation
+// or formatting machinery in a signal handler.
+#[cfg(target_os = "macos")]
+fn signal_number(value: libc::c_int, buffer: &mut [u8; 12]) -> &[u8] {
+    let mut magnitude = value.unsigned_abs();
+    let mut start = buffer.len();
+    loop {
+        start -= 1;
+        buffer[start] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        start -= 1;
+        buffer[start] = b'-';
+    }
+    &buffer[start..]
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn diagnostic_with_info(
+    signal: libc::c_int,
+    info: *mut libc::siginfo_t,
+    _context: *mut libc::c_void,
+) {
+    // SAFETY: SA_SIGINFO supplies a live native siginfo_t for this callback.
+    // Do not access the context, the signal-value union, or fields whose
+    // meaning depends on the signal's origin. Read only the common prefix.
+    unsafe {
+        if !info.is_null() && (*info).si_signo == signal {
+            let code = (*info).si_code;
+            let prefix = b"sccache: original signal code ";
+            let mut digits = [0u8; 12];
+            let digits = signal_number(code, &mut digits);
+            // One bounded stack record avoids interleaving the prefix and code.
+            let mut line = [0u8; 48];
+            let end = prefix.len() + digits.len();
+            line[..prefix.len()].copy_from_slice(prefix);
+            line[prefix.len()..end].copy_from_slice(digits);
+            line[end] = b'\n';
+            libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), end + 1);
+        }
+    }
+    diagnostic(signal);
 }
 
 extern "C" fn diagnostic(signal: libc::c_int) {
@@ -124,6 +180,8 @@ mod tests {
         );
         assert_eq!(output.status.signal(), Some(libc::SIGUSR1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("diagnostic signal received"));
+        #[cfg(target_os = "macos")]
+        assert!(String::from_utf8_lossy(&output.stderr).contains("original signal code "));
     }
 
     #[test]
@@ -132,11 +190,15 @@ mod tests {
             setup_user_signal();
             static CALLED: AtomicBool = AtomicBool::new(false);
             extern "C" fn custom(
-                _signal: libc::c_int,
-                _info: *mut libc::siginfo_t,
+                signal: libc::c_int,
+                info: *mut libc::siginfo_t,
                 _context: *mut libc::c_void,
             ) {
-                CALLED.store(true, Ordering::Relaxed);
+                // SAFETY: libc supplies a live siginfo for SA_SIGINFO.
+                let matched = !info.is_null()
+                    && signal == libc::SIGUSR1
+                    && unsafe { (*info).si_signo == signal };
+                CALLED.store(matched, Ordering::Relaxed);
             }
             // SAFETY: child-only registration with the three-argument ABI.
             unsafe {
@@ -164,6 +226,85 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_siginfo_signal_number() {
+        for value in [0, 1, -1, i32::MIN, i32::MAX] {
+            let mut buffer = [0u8; 12];
+            assert_eq!(signal_number(value, &mut buffer), value.to_string().as_bytes());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_siginfo_matches_macos_sdk() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("siginfo-abi");
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/darwin_siginfo_abi.c");
+        let compile = Command::new("xcrun")
+            .args(["--sdk", "macosx", "clang", "-std=c11", "-Wall", "-Werror"])
+            .arg(source)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let output = Command::new(program).output().unwrap();
+        assert!(output.status.success());
+        let (header, sample) = output.stdout.split_at(
+            output.stdout.iter().position(|&byte| byte == b'\n').unwrap(),
+        );
+        let native: Vec<usize> = std::str::from_utf8(header)
+            .unwrap()
+            .split_whitespace()
+            .map(|field| field.parse().unwrap())
+            .collect();
+        let rust = [
+            mem::size_of::<libc::siginfo_t>(),
+            mem::align_of::<libc::siginfo_t>(),
+            mem::offset_of!(libc::siginfo_t, si_signo),
+            mem::offset_of!(libc::siginfo_t, si_errno),
+            mem::offset_of!(libc::siginfo_t, si_code),
+            mem::offset_of!(libc::siginfo_t, si_pid),
+            mem::offset_of!(libc::siginfo_t, si_uid),
+            mem::offset_of!(libc::siginfo_t, si_status),
+            mem::offset_of!(libc::siginfo_t, si_addr),
+            mem::size_of::<libc::sigval>(),
+            mem::align_of::<libc::sigval>(),
+        ];
+        assert_eq!(native.as_slice(), rust.as_slice());
+        let sample = &sample[1..];
+        assert_eq!(sample.len(), mem::size_of::<libc::siginfo_t>());
+        let mut info = mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        // SAFETY: the SDK fixture initialized every byte of a native
+        // siginfo_t, with null fault address and a synthetic non-dereferenced
+        // signal value. Layout and length were checked above.
+        let info = unsafe {
+            ptr::copy_nonoverlapping(sample.as_ptr(), info.as_mut_ptr().cast(), sample.len());
+            info.assume_init()
+        };
+        assert_eq!(info.si_signo, libc::SIGUSR1);
+        assert_eq!(info.si_errno, 17);
+        assert_eq!(info.si_code, -19);
+        assert_eq!(info.si_pid, 123);
+        assert_eq!(info.si_uid, 456);
+        assert_eq!(info.si_status, 7);
+        assert!(info.si_addr.is_null());
+        // SAFETY: these fields are initialized by the synthetic SDK fixture.
+        unsafe {
+            assert_eq!(info.si_pid(), 123);
+            assert_eq!(info.si_uid(), 456);
+            assert_eq!(info.si_status(), 7);
+            assert!(info.si_addr().is_null());
+            assert_eq!(info.si_value().sival_ptr.addr(), 0x1234);
+        }
     }
 
     #[cfg(target_os = "macos")]
