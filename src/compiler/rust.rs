@@ -32,6 +32,7 @@ use crate::{counted_array, dist};
 use async_trait::async_trait;
 use filetime::FileTime;
 use fs_err as fs;
+#[cfg(feature = "dist-client")]
 use log::Level::Trace;
 #[cfg(feature = "dist-client")]
 use semver::Version;
