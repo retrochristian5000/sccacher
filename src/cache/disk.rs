@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::errors::*;
 
+use super::cache::cache_hit_from_raw;
 use super::lazy_disk_cache::LazyDiskCache;
 use super::utils::normalize_key;
 use crate::config::PreprocessorCacheModeConfig;
@@ -113,10 +114,7 @@ impl Storage for DiskCache {
 
     async fn get_with_raw(&self, key: &str) -> Result<(Cache, Option<Bytes>)> {
         match self.get_raw(key).await? {
-            Some(data) => {
-                let hit = CacheRead::from(std::io::Cursor::new(data.clone()))?;
-                Ok((Cache::Hit(hit), Some(data)))
-            }
+            Some(data) => cache_hit_from_raw(data),
             None => Ok((Cache::Miss, None)),
         }
     }
@@ -308,6 +306,42 @@ mod tests {
             assert!(matches!(disk.get_path("éabc").await, GetPathResult::Miss));
             assert!(disk.put_raw("../escape", Bytes::new()).await.is_err());
             assert!(disk.get_preprocessor_cache_entry("ab").await.unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn test_disk_cache_get_with_raw() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let disk = DiskCache::new(
+            tempdir.path(),
+            1024 * 1024,
+            runtime.handle(),
+            PreprocessorCacheModeConfig::default(),
+            CacheMode::ReadWrite,
+            vec![],
+        );
+
+        runtime.block_on(async {
+            let key = "012345abcdef";
+            let (miss, raw) = disk.get_with_raw(key).await.unwrap();
+            assert!(matches!(miss, Cache::Miss));
+            assert!(raw.is_none());
+
+            let mut entry = CacheWrite::new();
+            entry.put_stdout(b"local compiler output").unwrap();
+            let data = Bytes::from(entry.finish().unwrap());
+            disk.put_raw(key, data.clone()).await.unwrap();
+
+            let (hit, raw) = disk.get_with_raw(key).await.unwrap();
+            let Cache::Hit(mut reader) = hit else {
+                panic!("Expected a parsed local cache hit");
+            };
+            assert_eq!(raw.unwrap(), data);
+            assert_eq!(reader.get_stdout(), b"local compiler output");
         });
     }
 

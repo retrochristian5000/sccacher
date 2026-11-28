@@ -48,9 +48,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
-#[cfg(feature = "dist-client")]
-use std::io;
-use std::io::{BufReader, Read};
+use std::io::{self, Read};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -1360,13 +1358,13 @@ impl Iterator for ExpandResponseFile<'_> {
                 None => return Some(arg),
             };
 
-            let mut contents = String::new();
-            let res = fs_err::File::open(&file)
-                .and_then(|f| BufReader::new(f).read_to_string(&mut contents));
-            if let Err(e) = res {
-                debug!("failed to read @-file `{}`: {}", file.display(), e);
-                return Some(arg);
-            }
+            let contents = match fs_err::File::open(&file).and_then(io::read_to_string) {
+                Ok(contents) => contents,
+                Err(e) => {
+                    debug!("failed to read @-file `{}`: {}", file.display(), e);
+                    return Some(arg);
+                }
+            };
             let new_args = split_rust_response_file_args(&contents);
             self.stack.extend(new_args.into_iter().rev());
         }
@@ -4523,6 +4521,18 @@ foo.rs:
         assert_eq!(parsed.output_dir.to_str(), Some("out"));
         assert!(parsed.dep_info.is_some());
         assert!(parsed.externs.is_empty());
+    }
+
+    #[test]
+    fn test_response_file_invalid_utf8_preserves_argument() {
+        let td = tempfile::tempdir().unwrap();
+        File::create(td.path().join("args"))
+            .unwrap()
+            .write_all(&[0xff, 0xfe])
+            .unwrap();
+        let args = ovec!["@args"];
+        let expanded: Vec<_> = ExpandResponseFile::new(td.path(), &args).collect();
+        assert_eq!(expanded, args);
     }
 
     #[test]

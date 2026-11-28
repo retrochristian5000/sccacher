@@ -70,6 +70,13 @@ pub enum GetPathResult {
     Unsupported,
 }
 
+/// Parse a serialized cache hit while retaining its bytes for backfill.
+/// Cursor owns a cheap clone of Bytes, not a copy of the archive payload.
+pub(super) fn cache_hit_from_raw(data: Bytes) -> Result<(Cache, Option<Bytes>)> {
+    let hit = CacheRead::from(io::Cursor::new(data.clone()))?;
+    Ok((Cache::Hit(hit), Some(data)))
+}
+
 /// An interface to cache storage.
 #[async_trait]
 pub trait Storage: Send + Sync {
@@ -264,8 +271,7 @@ impl Storage for RemoteStorage {
         match self.operator.read(&normalize_key(key)).await {
             Ok(res) => {
                 let data = res.to_bytes();
-                let hit = CacheRead::from(io::Cursor::new(data.clone()))?;
-                Ok((Cache::Hit(hit), Some(data)))
+                cache_hit_from_raw(data)
             }
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok((Cache::Miss, None)),
             Err(e) => {
@@ -700,6 +706,29 @@ mod test {
     use super::*;
     use crate::config::CacheModeConfig;
     use fs_err as fs;
+
+    #[test]
+    fn test_raw_cache_hit_retains_original_bytes() {
+        let mut entry = CacheWrite::new();
+        entry.put_stdout(b"compiler output").unwrap();
+        let data = Bytes::from(entry.finish().unwrap());
+
+        let (hit, raw) = cache_hit_from_raw(data.clone()).unwrap();
+        let Cache::Hit(mut reader) = hit else {
+            panic!("Expected a parsed cache hit");
+        };
+        let raw = raw.unwrap();
+        assert_eq!(raw, data);
+        assert_eq!(raw.as_ptr(), data.as_ptr());
+        assert_eq!(reader.get_stdout(), b"compiler output");
+    }
+
+    #[test]
+    fn test_raw_cache_hit_rejects_invalid_archive() {
+        for data in [Bytes::new(), Bytes::from_static(b"not a cache archive")] {
+            assert!(cache_hit_from_raw(data).is_err());
+        }
+    }
 
     #[test]
     fn test_read_write_mode_local() {
