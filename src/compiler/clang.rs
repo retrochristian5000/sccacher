@@ -1392,6 +1392,66 @@ mod test {
     }
 
     #[test]
+    fn test_warning_flags_preserve_order() {
+        let a = parses!(
+            "-c",
+            "foo.c",
+            "-o",
+            "foo.o",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Werror=undef",
+            "-Wno-error=undef",
+            "-Wno-unused-parameter",
+            "-Wno-unknown-warning-option",
+            "-w",
+            "-Wpedantic",
+            "-Wno-pedantic"
+        );
+        assert_eq!(
+            a.common_args,
+            ovec![
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Werror=undef",
+                "-Wno-error=undef",
+                "-Wno-unused-parameter",
+                "-Wno-unknown-warning-option",
+                "-w",
+                "-Wpedantic",
+                "-Wno-pedantic"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_forwarded_warning_options_bypass_cache() {
+        for extra in [
+            &["-Wp,-Wundef"][..],
+            &["-Wp,-DFOO=1,-Wno-undef"],
+            &["-Xpreprocessor", "-Werror=undef"],
+            &["-Xpreprocessor", "-w"],
+            &["-Xclang", "-Wno-unused-parameter"],
+            &["-Xclang", "-Wno-unknown-cuda-version"],
+            &["-Xclang", "-Werror=undef"],
+        ] {
+            let mut args = stringvec!["-c", "foo.c", "-o", "foo.o", "-Wall"];
+            args.extend(extra.iter().copied().map(str::to_string));
+            assert_eq!(
+                CompilerArguments::CannotCache("forwarded warning options", None),
+                parse_arguments_(args),
+                "{extra:?}"
+            );
+        }
+
+        // Ordinary forwarded macro definitions are unaffected.
+        let a = parses!("-c", "foo.c", "-o", "foo.o", "-Wp,-DFOO=1");
+        assert!(a.too_hard_for_preprocessor_cache_mode.is_some());
+    }
+
+    #[test]
     fn test_glib_compile_and_link_flags() {
         let a = parses!(
             "-c", "foo.c", "-o", "foo.o", "-Werror=implicit-function-declaration",

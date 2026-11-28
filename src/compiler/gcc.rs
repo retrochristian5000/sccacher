@@ -375,6 +375,32 @@ where
             | Argument::Flag(_, _) => {}
         }
 
+        // Forwarded diagnostic controls may produce different stderr without
+        // changing preprocessed bytes. They also cross argument groups when
+        // we reconstruct the command. Until both properties are accounted for,
+        // let the original driver invocation handle them without caching.
+        let is_warning_control = |value: &str| {
+            value.starts_with("-W") || matches!(value, "-w" | "-pedantic" | "-pedantic-errors")
+        };
+        match arg.get_data() {
+            Some(PreprocessorArgument(value)) if arg.flag_str() == Some("-Wp") => {
+                if value.to_string_lossy().split(',').any(is_warning_control) {
+                    cannot_cache!("forwarded warning options");
+                }
+            }
+            Some(PreprocessorArgument(value))
+                if arg.flag_str() == Some("-Xpreprocessor") =>
+            {
+                if is_warning_control(&value.to_string_lossy()) {
+                    cannot_cache!("forwarded warning options");
+                }
+            }
+            Some(XClang(value)) if is_warning_control(&value.to_string_lossy()) => {
+                cannot_cache!("forwarded warning options");
+            }
+            _ => {}
+        }
+
         match arg.get_data() {
             Some(TooHardFlag) | Some(TooHard(_)) => {
                 cannot_cache!(arg.flag_str().expect("Can't be Argument::Raw/UnknownFlag",))
@@ -537,10 +563,9 @@ where
                 &mut common_args
             }
             Some(PreprocessorArgument(_)) => {
-                too_hard_for_preprocessor_cache_mode = match arg.flag_str() {
-                    Some(s) if s == "-Xpreprocessor" || s == "-Wp" => Some(arg.to_os_string()),
-                    _ => None,
-                };
+                if matches!(arg.flag_str(), Some("-Xpreprocessor" | "-Wp")) {
+                    too_hard_for_preprocessor_cache_mode = Some(arg.to_os_string());
+                }
                 &mut preprocessor_args
             }
             Some(PreprocessorArgumentFlag) | Some(PreprocessorArgumentPath(_)) => {
