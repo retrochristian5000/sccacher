@@ -85,6 +85,9 @@ jobs:
       - name: Check encoding compatibility
         run: cargo test --locked --no-default-features --lib test_base64_url_safe_wire_format
 
+      - name: Check Unix startup event handling
+        run: cargo test --locked --no-default-features --lib test_startup_event_
+
       - name: Check archive mapping ownership and length validation
         run: cargo test --locked --no-default-features --lib test_archive_mapping_
 

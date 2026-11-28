@@ -22,6 +22,7 @@ use crate::mock_command::{CommandChild, CommandCreatorSync, ProcessCommandCreato
 use crate::protocol::{Compile, CompileFinished, CompileResponse, Request, Response};
 use crate::server::{self, DistInfo, ServerInfo, ServerStartup, ServerStats};
 use crate::util::{daemonize, new_client_runtime, run_input_output};
+#[cfg(windows)]
 use byteorder::{BigEndian, ByteOrder};
 use fs::{File, OpenOptions};
 use fs_err as fs;
@@ -40,6 +41,7 @@ use std::process;
 use std::sync::Arc;
 use std::time::Duration;
 use strip_ansi_escapes::Writer;
+#[cfg(windows)]
 use tokio::io::AsyncReadExt;
 use tokio::runtime::{Builder, Runtime};
 use walkdir::WalkDir;
@@ -76,6 +78,7 @@ fn ignore_all_server_io_errors() -> bool {
     }
 }
 
+#[cfg(windows)]
 async fn read_server_startup_status<R: AsyncReadExt + Unpin>(
     mut server: R,
 ) -> Result<ServerStartup> {
@@ -97,17 +100,12 @@ fn run_server_process(startup_timeout: Option<Duration>) -> Result<ServerStartup
     trace!("run_server_process");
     let tempdir = tempfile::Builder::new().prefix("sccache").tempdir()?;
     let socket_path = tempdir.path().join("sock");
-    let runtime = new_client_runtime()?;
     let exe_path = env::current_exe()?;
     let workdir = exe_path.parent().expect("executable path has no parent?!");
 
-    // Spawn a blocking task to bind the Unix socket. Note that the socket
-    // must be bound before spawning `_child` below to avoid a race between
-    // the parent binding the socket and the child connecting to it.
-    let listener = {
-        let _guard = runtime.enter();
-        tokio::net::UnixListener::bind(&socket_path)?
-    };
+    // Bind before spawning the child so it cannot race the listener setup.
+    let listener = std::os::unix::net::UnixListener::bind(&socket_path)?;
+    listener.set_nonblocking(true)?;
 
     let _child = process::Command::new(&exe_path)
         .current_dir(workdir)
@@ -120,19 +118,8 @@ fn run_server_process(startup_timeout: Option<Duration>) -> Result<ServerStartup
         .env_remove("SCCACHE_CLIENT_SIDE")
         .spawn()?;
 
-    let startup = async move {
-        let (socket, _) = listener.accept().await?;
-
-        read_server_startup_status(socket).await
-    };
-
     let timeout = startup_timeout.unwrap_or(SERVER_STARTUP_TIMEOUT);
-    runtime.block_on(async move {
-        match tokio::time::timeout(timeout, startup).await {
-            Ok(result) => result,
-            Err(_elapsed) => Ok(ServerStartup::TimedOut),
-        }
-    })
+    crate::startup_event::receive(&listener, timeout)
 }
 
 #[cfg(not(windows))]

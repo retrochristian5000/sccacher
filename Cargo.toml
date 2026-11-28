@@ -152,7 +152,7 @@ thirtyfour = "0.36"
 
 [target.'cfg(unix)'.dependencies]
 daemonix = "0.1"
-rustix = { version = "1.1.5", features = ["mm", "process"] }
+rustix = { version = "1.1.5", features = ["event", "mm", "process"] }
 
 [target.'cfg(not(target_os = "freebsd"))'.dependencies.libmount]
 optional = true

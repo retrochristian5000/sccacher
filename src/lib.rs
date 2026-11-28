@@ -48,6 +48,8 @@ mod mock_command;
 mod net;
 mod protocol;
 pub mod server;
+#[cfg(unix)]
+mod startup_event;
 #[doc(hidden)]
 pub mod util;
 
