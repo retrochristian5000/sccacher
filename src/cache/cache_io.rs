@@ -323,6 +323,18 @@ impl Default for CacheWrite {
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_cache_compression_roundtrip() {
+        // Span multiple streaming buffers and exercise binary data.
+        let data: Vec<u8> = (0..512 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut entry = CacheWrite::new();
+        entry.put_object("object", &mut Cursor::new(&data), None).unwrap();
+        let mut read = CacheRead::from(Cursor::new(entry.finish().unwrap())).unwrap();
+        let mut decoded = Vec::new();
+        read.get_object("object", &mut decoded).unwrap();
+        assert_eq!(decoded, data);
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_extract_object_to_devnull_works() {
