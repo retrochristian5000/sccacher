@@ -32,6 +32,25 @@ pub struct HttpClientError(pub String);
 #[derive(Debug)]
 pub struct ProcessError(pub process::Output);
 
+impl ProcessError {
+    /// A native wait-status signal, not a normal exit code such as 139.
+    pub(crate) fn signal(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            self.0.status.signal()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
+
+pub(crate) fn probe_signal(error: &Error) -> Option<i32> {
+    error.downcast_ref::<ProcessError>().and_then(ProcessError::signal)
+}
+
 #[cfg(feature = "hyper")]
 impl std::error::Error for BadHttpStatusError {}
 

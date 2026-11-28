@@ -1351,9 +1351,11 @@ where
                 let (c, proxy) = match info {
                     Ok((c, proxy)) => (c.clone(), proxy.clone()),
                     Err(err) => {
-                        trace!("Inserting PLAIN cache map info for {:?}", path);
-                        me.compilers.write().await.insert(path, None);
-
+                        // A crashed probe is not a stable unsupported-tool result.
+                        if probe_signal(&err).is_none() {
+                            trace!("Inserting PLAIN cache map info for {:?}", path);
+                            me.compilers.write().await.insert(path, None);
+                        }
                         return Err(err);
                     }
                 };
@@ -1402,6 +1404,27 @@ where
     ) -> SccacheResponse {
         match compiler {
             Err(e) => {
+                if let Some(signal) = probe_signal(&e) {
+                    // Use the existing finished-response protocol, preserving the
+                    // native signal and both streams without a second compile.
+                    let output = e.downcast::<ProcessError>()
+                        .expect("probe_signal requires ProcessError").0;
+                    self.stats.lock().await.compile_fails += 1;
+                    let mut stderr = b"sccache: compiler identification probe failed\n".to_vec();
+                    stderr.extend_from_slice(&output.stderr);
+                    let finished = CompileFinished {
+                        signal: Some(signal),
+                        stdout: output.stdout,
+                        stderr,
+                        ..CompileFinished::default()
+                    };
+                    let body = futures::stream::once(async move {
+                        Ok(Response::CompileFinished(finished))
+                    }).boxed();
+                    return Message::WithBody(
+                        Response::Compile(CompileResponse::CompileStarted), body,
+                    );
+                }
                 debug!("check_compiler: Unsupported compiler: {e}");
                 self.stats.lock().await.requests_unsupported_compiler += 1;
                 return Message::WithoutBody(Response::Compile(
@@ -2809,6 +2832,35 @@ mod tests {
             other => panic!("body must end with CompileFinished, got {other:?}"),
         };
         (body, finished)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_probe_signal_reaches_finished_response() {
+        let (_f, runtime, service, _) = rustc_miss_fixture();
+        for signal in [libc::SIGSEGV, libc::SIGBUS] {
+            let error = ProcessError(Output {
+                status: exit_status(signal),
+                stdout: b"partial probe output".to_vec(),
+                stderr: b"native fault\n".to_vec(),
+            });
+            let response = runtime.block_on(service.check_compiler(
+                Err(error.into()), vec![], PathBuf::new(), vec![],
+            ));
+            let Message::WithBody(Response::Compile(CompileResponse::CompileStarted), body) = response else {
+                panic!("signaled probe must produce CompileFinished");
+            };
+            let mut responses = runtime.block_on(body.try_collect::<Vec<_>>()).unwrap();
+            assert_eq!(responses.len(), 1);
+            let Some(Response::CompileFinished(finished)) = responses.pop() else {
+                panic!("missing signaled probe result");
+            };
+            assert_eq!(finished.signal, Some(signal));
+            assert_eq!(finished.retcode, None);
+            assert_eq!(finished.stdout, b"partial probe output");
+            assert!(finished.stderr.ends_with(b"native fault\n"));
+        }
+        assert_eq!(runtime.block_on(service.stats.lock()).requests_unsupported_compiler, 0);
     }
 
     #[test]

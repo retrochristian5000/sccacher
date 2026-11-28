@@ -1526,6 +1526,10 @@ where
     {
         Ok(res) => Ok(res),
         Err(e) => {
+            // A crashed probe is not a compiler-kind mismatch.
+            if probe_signal(&e).is_some() {
+                return Err(e);
+            }
             // in case we attempted to test for rustc while it didn't look like it, fallback to c compiler detection one lat time
             if maybe_rustc_executable.is_none() {
                 let executable = executable.to_path_buf();
@@ -1892,6 +1896,16 @@ compiler_version=__VERSION__
         .context("failed to read child output")?;
 
     drop(tempdir);
+
+    // A probe may have emitted valid identification text before crashing.
+    // Never admit that partial result as a supported compiler.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if output.status.signal().is_some() {
+            return Err(ProcessError(output).into());
+        }
+    }
 
     let stdout = match str::from_utf8(&output.stdout) {
         Ok(s) => s,
@@ -2526,6 +2540,37 @@ LLVM version: 6.0",
             .wait()
             .is_err()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_probe_signal_stops_detection() {
+        let f = TestFixture::new();
+        let creator = new_creator();
+        let runtime = single_threaded_runtime();
+        let pool = runtime.handle();
+
+        // Known clang: the C identification probe must reject partial output.
+        let clang = f.mk_bin("clang").unwrap();
+        next_command(
+            &creator,
+            Ok(MockChild::new(exit_status(libc::SIGSEGV),
+                              "compiler_id=clang\n", "probe fault")),
+        );
+        let error = detect_compiler(creator.clone(), &clang, f.tempdir.path(),
+                                    &[], &[], pool, None)
+            .wait().err().expect("signaled C probe must fail");
+        assert_eq!(probe_signal(&error), Some(libc::SIGSEGV));
+
+        // Unknown executable: a signaled Rust probe must not try C detection.
+        next_command(
+            &creator,
+            Ok(MockChild::new(exit_status(libc::SIGBUS), "", "probe fault")),
+        );
+        let error = detect_compiler(creator, "/foo/bar".as_ref(), f.tempdir.path(),
+                                    &[], &[], pool, None)
+            .wait().err().expect("signaled Rust probe must fail");
+        assert_eq!(probe_signal(&error), Some(libc::SIGBUS));
     }
 
     #[test]

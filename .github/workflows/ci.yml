@@ -97,6 +97,9 @@ jobs:
       - name: Check archive hash compatibility
         run: cargo test --locked --no-default-features --lib test_archive_hash_preserves_member_digest
 
+      - name: Check compiler probe signal propagation
+        run: cargo test --locked --no-default-features --lib test_probe_signal_
+
       - name: Check native signal disposition and Darwin SDK ABI
         run: cargo test --locked --no-default-features --lib test_sigaction_
 

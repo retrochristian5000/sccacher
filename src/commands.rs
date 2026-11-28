@@ -442,7 +442,20 @@ fn report_compiler_signal(signal: i32, stderr: &mut dyn Write) -> Result<i32> {
 }
 
 fn report_process_signal(tool: &str, signal: i32, stderr: &mut dyn Write) -> Result<i32> {
-    writeln!(stderr, "sccache: {tool} terminated by signal {signal}")?;
+    #[cfg(unix)]
+    let name = match signal {
+        libc::SIGSEGV => Some("SIGSEGV"),
+        libc::SIGBUS => Some("SIGBUS"),
+        libc::SIGILL => Some("SIGILL"),
+        libc::SIGABRT => Some("SIGABRT"),
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let name: Option<&str> = None;
+    match name {
+        Some(name) => writeln!(stderr, "sccache: {tool} terminated by signal {signal} ({name})")?,
+        None => writeln!(stderr, "sccache: {tool} terminated by signal {signal}")?,
+    }
     if (1..=127).contains(&signal) {
         Ok(128 + signal)
     } else {
@@ -1066,15 +1079,32 @@ mod test {
 
         assert_eq!(code, 139);
         assert!(stdout.is_empty());
+        #[cfg(unix)]
+        assert_eq!(
+            stderr,
+            b"clang diagnostic\nsccache: compiler terminated by signal 11 (SIGSEGV)\n"
+        );
+        #[cfg(not(unix))]
         assert_eq!(
             stderr,
             b"clang diagnostic\nsccache: compiler terminated by signal 11\n"
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_probe_signal_native_names() {
+        for (signal, name) in [(libc::SIGSEGV, "SIGSEGV"), (libc::SIGBUS, "SIGBUS")] {
+            let mut stderr = Vec::new();
+            assert_eq!(report_compiler_signal(signal, &mut stderr).unwrap(), 128 + signal);
+            assert_eq!(String::from_utf8(stderr).unwrap(),
+                       format!("sccache: compiler terminated by signal {signal} ({name})\n"));
+        }
+    }
+
     #[test]
     fn test_server_normal_compiler_exit_is_preserved() {
-        for code in [0, 1, 42] {
+        for code in [0, 1, 42, 139] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let response = CompileFinished {
@@ -1119,7 +1149,7 @@ mod test {
 
         assert_eq!(code, 139);
         assert!(stdout.is_empty());
-        assert_eq!(stderr, b"sccache: compiler terminated by signal 11\n");
+        assert_eq!(stderr, b"sccache: compiler terminated by signal 11 (SIGSEGV)\n");
     }
 
     /// A `Connection` that immediately returns EOF on reads and discards writes.
