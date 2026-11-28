@@ -46,8 +46,16 @@ use crate::cache::utils::normalize_key;
 #[cfg(feature = "webdav")]
 use crate::cache::webdav::WebdavCache;
 use crate::compiler::PreprocessorCacheEntry;
-use crate::config::Config;
-use crate::config::{self, CacheType, PreprocessorCacheModeConfig};
+#[cfg(any(
+    feature = "azure",
+    feature = "gcs",
+    feature = "gha",
+    feature = "memcached",
+    feature = "redis",
+    all(test, feature = "s3")
+))]
+use crate::config;
+use crate::config::{CacheType, Config, PreprocessorCacheModeConfig};
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -426,6 +434,21 @@ impl Storage for RemoteStorage {
     }
 }
 
+/// Identify the configured backend without formatting credentials or endpoints.
+fn configured_cache_name(cache_type: &CacheType) -> &'static str {
+    match cache_type {
+        CacheType::Azure(_) => "azure",
+        CacheType::GCS(_) => "gcs",
+        CacheType::GHA(_) => "gha",
+        CacheType::Memcached(_) => "memcached",
+        CacheType::Redis(_) => "redis",
+        CacheType::S3(_) => "s3",
+        CacheType::Webdav(_) => "webdav",
+        CacheType::OSS(_) => "oss",
+        CacheType::COS(_) => "cos",
+    }
+}
+
 /// Build a single cache storage from CacheType
 /// Helper function used by storage_from_config for both single and multi-level caches
 #[cfg(any(
@@ -653,7 +676,10 @@ pub fn build_single_cache(
         }
         #[allow(unreachable_patterns)]
         _ => {
-            bail!("Cache type not supported with current feature configuration")
+            bail!(
+                "Cache backend '{}' is not supported by this build",
+                configured_cache_name(cache_type)
+            )
         }
     }
 }
@@ -669,21 +695,38 @@ pub fn storage_from_config(
         return Ok(Arc::new(multilevel));
     }
 
-    // Single cache or fallback to disk (backward compatible path)
-    #[cfg(any(
-        feature = "azure",
-        feature = "gcs",
-        feature = "gha",
-        feature = "memcached",
-        feature = "redis",
-        feature = "s3",
-        feature = "webdav",
-        feature = "oss",
-        feature = "cos"
-    ))]
+    // Single cache or fallback to disk (backward compatible path).
     if let Some(cache_type) = &config.cache {
-        debug!("Configuring single cache from CacheType");
-        return build_single_cache(cache_type, &config.basedirs, pool, config.skip_cache_check);
+        let backend = configured_cache_name(cache_type);
+        #[cfg(any(
+            feature = "azure",
+            feature = "gcs",
+            feature = "gha",
+            feature = "memcached",
+            feature = "redis",
+            feature = "s3",
+            feature = "webdav",
+            feature = "oss",
+            feature = "cos"
+        ))]
+        {
+            debug!("Configuring single cache backend '{backend}'");
+            return build_single_cache(cache_type, &config.basedirs, pool, config.skip_cache_check);
+        }
+        #[cfg(not(any(
+            feature = "azure",
+            feature = "gcs",
+            feature = "gha",
+            feature = "memcached",
+            feature = "redis",
+            feature = "s3",
+            feature = "webdav",
+            feature = "oss",
+            feature = "cos"
+        )))]
+        warn!(
+            "Cache backend '{backend}' is unavailable in this local-only build; using the disk cache"
+        );
     }
 
     // No remote cache configured - use disk cache only
@@ -728,6 +771,52 @@ mod test {
         for data in [Bytes::new(), Bytes::from_static(b"not a cache archive")] {
             assert!(cache_hit_from_raw(data).is_err());
         }
+    }
+
+    #[test]
+    #[cfg(not(any(
+        feature = "azure",
+        feature = "gcs",
+        feature = "gha",
+        feature = "memcached",
+        feature = "redis",
+        feature = "s3",
+        feature = "webdav",
+        feature = "oss",
+        feature = "cos"
+    )))]
+    fn test_local_only_remote_configuration_uses_disk() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            cache: Some(CacheType::S3(crate::config::S3CacheConfig {
+                bucket: "test-bucket".to_owned(),
+                region: None,
+                key_prefix: String::new(),
+                no_credentials: true,
+                endpoint: None,
+                use_ssl: None,
+                server_side_encryption: None,
+                server_side_encryption_aws_kms: None,
+                server_side_encryption_kms_key_id: None,
+                enable_virtual_host_style: None,
+                rw_mode: CacheModeConfig::ReadWrite,
+            })),
+            ..Default::default()
+        };
+        config.fallback_cache.dir = tempdir.path().join("cache");
+        config.fallback_cache.rw_mode = CacheModeConfig::ReadOnly;
+
+        assert_eq!(configured_cache_name(config.cache.as_ref().unwrap()), "s3");
+        let storage = storage_from_config(&config, runtime.handle()).unwrap();
+        assert_eq!(storage.cache_type_name(), "disk");
+        assert_eq!(
+            runtime.block_on(storage.check()).unwrap(),
+            CacheMode::ReadOnly
+        );
     }
 
     #[test]
