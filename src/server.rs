@@ -427,12 +427,49 @@ thread_local! {
     static PANIC_LOCATION: Cell<Option<(String, u32, u32)>> = const { Cell::new(None) };
 }
 
+/// Keep native macOS builds from oversubscribing the asynchronous runtime.
+/// Other hosts retain their existing default pending platform measurements.
+fn default_worker_threads(cpus: usize, macos: bool) -> usize {
+    if macos {
+        (cpus / 2).clamp(1, 8)
+    } else {
+        20.max(cpus.saturating_mul(2))
+    }
+}
+
+fn server_worker_threads(cpus: usize, macos: bool, setting: Option<&std::ffi::OsStr>) -> Result<usize> {
+    let Some(setting) = setting else {
+        return Ok(default_worker_threads(cpus, macos));
+    };
+    let threads = setting
+        .to_str()
+        .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&value| (1..=256).contains(&value))
+        .ok_or_else(|| anyhow!("SCCACHE_SERVER_WORKER_THREADS must be an integer from 1 to 256"))?;
+    Ok(threads)
+}
+
 /// Start an sccache server, listening on `addr`.
 ///
 /// Spins an event loop handling client connections until a client
 /// requests a shutdown.
 pub fn start_server(config: &Config, addr: &crate::net::SocketAddr) -> Result<()> {
     info!("start_server: {addr}");
+    let notify = env::var_os("SCCACHE_STARTUP_NOTIFY");
+    let available = util::num_cpus();
+    let setting = env::var_os("SCCACHE_SERVER_WORKER_THREADS");
+    let workers = match server_worker_threads(available, cfg!(target_os = "macos"), setting.as_deref()) {
+        Ok(workers) => workers,
+        Err(err) => {
+            notify_server_startup(
+                notify.as_ref(),
+                ServerStartup::Err { reason: err.to_string() },
+            )?;
+            return Err(err);
+        }
+    };
+    info!("server CPU scheduling: {available} available CPUs, {workers} async workers");
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         PANIC_LOCATION.with(|l| {
@@ -446,12 +483,10 @@ pub fn start_server(config: &Config, addr: &crate::net::SocketAddr) -> Result<()
     let client = Client::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .worker_threads(std::cmp::max(20, 2 * util::num_cpus()))
+        .worker_threads(workers)
         .build()?;
     let pool = runtime.handle().clone();
     let dist_client = DistClientContainer::new(config, &pool);
-
-    let notify = env::var_os("SCCACHE_STARTUP_NOTIFY");
 
     let raw_storage = match storage_from_config(config, &pool) {
         Ok(storage) => storage,
@@ -2592,6 +2627,31 @@ mod tests {
         let status = runtime.block_on(container.get_status());
 
         assert!(matches!(status, DistInfo::Disabled(_)));
+    }
+
+    #[test]
+    fn test_server_worker_defaults() {
+        for (cpus, expected) in [(1, 1), (2, 1), (6, 3), (8, 4), (10, 5), (16, 8), (64, 8)] {
+            assert_eq!(default_worker_threads(cpus, true), expected);
+        }
+        assert_eq!(default_worker_threads(1, false), 20);
+        assert_eq!(default_worker_threads(16, false), 32);
+        assert_eq!(server_worker_threads(8, true, None).unwrap(), 4);
+    }
+
+    #[test]
+    fn test_server_worker_override() {
+        use std::ffi::OsStr;
+
+        for value in ["1", "4", "256"] {
+            assert_eq!(
+                server_worker_threads(8, true, Some(OsStr::new(value))).unwrap(),
+                value.parse::<usize>().unwrap()
+            );
+        }
+        for value in ["", "0", "-1", "+2", " 2", "257", "999999999999999999999999", "two"] {
+            assert!(server_worker_threads(8, true, Some(OsStr::new(value))).is_err());
+        }
     }
 
     #[test]
