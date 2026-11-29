@@ -97,6 +97,9 @@ jobs:
       - name: Check archive hash compatibility
         run: cargo test --locked --no-default-features --lib test_archive_hash_preserves_member_digest
 
+      - name: Check real native C subprocess contract
+        run: cargo test --locked --no-default-features --lib test_native_process_contract
+
       - name: Check compiler probe signal propagation
         run: cargo test --locked --no-default-features --lib test_probe_signal_
 

@@ -729,4 +729,67 @@ mod test {
             "share_jobserver() should give the child CARGO_MAKEFLAGS"
         );
     }
+
+    /// A real C child provides an independent native-process reference.
+    #[cfg(unix)]
+    #[test]
+    fn test_native_process_contract() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("native-process");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/native_process.c");
+        let mut compiler = if cfg!(target_os = "macos") {
+            let mut compiler = Command::new("xcrun");
+            compiler.args(["--sdk", "macosx", "clang"]);
+            compiler
+        } else {
+            Command::new("cc")
+        };
+        let compiled = compiler
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"])
+            .arg(source)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        std::fs::write(directory.path().join("native-process-marker"), b"").unwrap();
+
+        let client = Client::new_num(1);
+        let mut creator = <ProcessCommandCreator as CommandCreator>::new(&client);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        for (mode, code, signal) in [
+            ("success", Some(0), None),
+            ("exit139", Some(139), None),
+            ("segv", None, Some(libc::SIGSEGV)),
+            ("bus", None, Some(libc::SIGBUS)),
+        ] {
+            let mut command = creator.new_command(&program);
+            command
+                .env_clear()
+                .env("WHP_NATIVE_PROCESS_VALUE", "value with spaces")
+                .env("MAKEFLAGS", "withheld")
+                .env("MFLAGS", "withheld")
+                .env("CARGO_MAKEFLAGS", "withheld")
+                .current_dir(directory.path())
+                .args(&[mode, "-Werror=format-security", "two words"]);
+            let result = runtime.block_on(crate::util::run_input_output(command, None));
+            let output = if code == Some(0) {
+                result.unwrap()
+            } else {
+                result.unwrap_err().downcast::<ProcessError>().unwrap().0
+            };
+            assert_eq!(output.status.code(), code, "{mode}");
+            assert_eq!(output.status.signal(), signal, "{mode}");
+            assert_eq!(output.stdout, b"native stdout\n", "{mode}");
+            assert_eq!(output.stderr, b"native stderr\n", "{mode}");
+        }
+    }
 }
