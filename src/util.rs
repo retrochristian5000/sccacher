@@ -418,10 +418,12 @@ where
     T: CommandChild + 'static,
 {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-    let stdin = input.and_then(|i| {
-        child.take_stdin().map(|mut stdin| async move {
+    let stdin = input.map(|i| {
+        let stdin = child.take_stdin();
+        async move {
+            let mut stdin = stdin.context("compiler stdin was not piped")?;
             stdin.write_all(&i).await.context("failed to write stdin")
-        })
+        }
     });
     let stdout = child.take_stdout();
     let stdout = async move {
@@ -476,14 +478,22 @@ where
 
     // Finish writing stdin before waiting, because waiting drops stdin.
     let status = async move {
-        if let Some(stdin) = stdin {
-            let _ = stdin.await;
-        }
-
-        child.wait().await.context("failed to wait for child")
+        let input_result = match stdin {
+            Some(stdin) => stdin.await,
+            None => Ok(()),
+        };
+        let status = child.wait().await.context("failed to wait for child")?;
+        Result::Ok((status, input_result))
     };
 
-    let (status, stdout, stderr) = futures::future::try_join3(status, stdout, stderr).await?;
+    let ((status, input_result), stdout, stderr) =
+        futures::future::try_join3(status, stdout, stderr).await?;
+
+    // A failed compiler may close stdin early; preserve its diagnostics and
+    // native exit status. A successful exit cannot certify undelivered input.
+    if status.success() {
+        input_result?;
+    }
 
     Ok(process::Output {
         status,

@@ -798,7 +798,9 @@ pub fn run_command(cmd: Command) -> Result<i32> {
             .args(cmdline)
             .current_dir(cwd)
             .status()
-            .with_context(|| format!("Failed to execute linker {}", executable.display()))?;
+            .map_err(|error| {
+                crate::native_launch::annotate("linker", executable.as_os_str(), error)
+            })?;
         return if let Some(code) = status.code() {
             Ok(code)
         } else if let Some(signal) = status_signal(status) {

@@ -105,6 +105,9 @@ jobs:
           cargo test --locked --no-default-features --lib test_warning_
           cargo test --locked --no-default-features --lib test_forwarded_warning_options_bypass_cache
 
+      - name: Check native compiler launch diagnostics
+        run: cargo test --locked --no-default-features --lib test_native_launch_
+
       - name: Check real native C subprocess contract
         run: cargo test --locked --no-default-features --lib test_native_process_contract
 

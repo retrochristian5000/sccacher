@@ -41,18 +41,25 @@ int main(int argc, char **argv)
         fputs("native process input mismatch\n", stderr);
         return 64;
     }
+    if (strncmp(argv[1], "early-close-", sizeof("early-close-") - 1) == 0 &&
+        close(STDIN_FILENO) != 0) {
+        return 70;
+    }
     if (fputs("native stdout\n", stdout) == EOF ||
         fputs("native stderr\n", stderr) == EOF ||
         fflush(stdout) == EOF || fflush(stderr) == EOF) {
         return 74;
     }
-    if (strcmp(argv[1], "success") == 0) {
+    if (strcmp(argv[1], "success") == 0 ||
+        strcmp(argv[1], "early-close-success") == 0) {
         return 0;
     }
-    if (strcmp(argv[1], "exit139") == 0) {
+    if (strcmp(argv[1], "exit139") == 0 ||
+        strcmp(argv[1], "early-close-failure") == 0) {
         return 139;
     }
-    if (strcmp(argv[1], "segv") == 0) {
+    if (strcmp(argv[1], "segv") == 0 ||
+        strcmp(argv[1], "early-close-segv") == 0) {
         return terminate_by_signal(SIGSEGV);
     }
     if (strcmp(argv[1], "bus") == 0) {

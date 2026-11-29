@@ -284,7 +284,9 @@ impl RunCommand for AsyncCommand {
         let child = inner
             .kill_on_drop(true)
             .spawn()
-            .with_context(|| format!("failed to spawn {:?}", inner))?;
+            .map_err(|error| {
+                crate::native_launch::annotate("compiler", inner.as_std().get_program(), error)
+            })?;
 
         Ok(Child {
             inner: child,
@@ -765,11 +767,31 @@ mod test {
         let mut creator = <ProcessCommandCreator as CommandCreator>::new(&client);
         let runtime = tokio::runtime::Runtime::new().unwrap();
 
+        // A failed launch must release the only jobserver token and retain
+        // the native error without embedding argument or environment values.
+        let mut missing = creator.new_command(directory.path().join("missing-compiler"));
+        missing
+            .arg("WHP_TEST_ARGUMENT_VALUE")
+            .env("WHP_TEST_ENV", "WHP_TEST_ENV_VALUE");
+        let error = runtime
+            .block_on(crate::util::run_input_output(missing, None))
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+            Some(libc::ENOENT)
+        );
+        assert!(error.to_string().contains("executable, interpreter"));
+        assert!(!format!("{error:#}").contains("WHP_TEST_ARGUMENT_VALUE"));
+        assert!(!format!("{error:#}").contains("WHP_TEST_ENV_VALUE"));
+
         for (mode, code, signal) in [
             ("success", Some(0), None),
             ("exit139", Some(139), None),
             ("segv", None, Some(libc::SIGSEGV)),
             ("bus", None, Some(libc::SIGBUS)),
+            ("early-close-success", Some(0), None),
+            ("early-close-failure", Some(139), None),
+            ("early-close-segv", None, Some(libc::SIGSEGV)),
         ] {
             let mut command = creator.new_command(&program);
             command
@@ -780,7 +802,18 @@ mod test {
                 .env("CARGO_MAKEFLAGS", "withheld")
                 .current_dir(directory.path())
                 .args(&[mode, "-Werror=format-security", "two words"]);
-            let result = runtime.block_on(crate::util::run_input_output(command, None));
+            let input = mode
+                .starts_with("early-close-")
+                .then(|| vec![b'x'; 2 * 1024 * 1024]);
+            let result = runtime.block_on(crate::util::run_input_output(command, input));
+            if mode == "early-close-success" {
+                let error = result.unwrap_err();
+                assert!(
+                    error.to_string().contains("failed to write stdin"),
+                    "{error:#}"
+                );
+                continue;
+            }
             let output = if code == Some(0) {
                 result.unwrap()
             } else {
