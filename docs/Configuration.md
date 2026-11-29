@@ -1,5 +1,21 @@
 # Available Configuration Options
 
+## Server CPU scheduling (WHP fork)
+
+`SCCACHE_SERVER_WORKER_THREADS` overrides the asynchronous server worker count
+at server startup. It accepts an integer from 1 through 256. Invalid values
+fail startup with a diagnostic. By default macOS uses half the logical CPU
+availability (rounded down, with a minimum of 1 and maximum of 8); other
+platforms retain their existing default of max(20, twice CPU availability).
+For example, `SCCACHE_SERVER_WORKER_THREADS=2 sccache --start-server` selects
+two asynchronous workers. This setting applies to new servers only; stop an
+existing shared server only after all active clients have finished.
+
+This is not a CPU quota or a compiler job limit. The separate Tokio blocking
+pool, compression, hashing, client-side work and compiler subprocesses may
+still use additional CPUs. Measure cache throughput and host responsiveness
+before changing the default. Cache keys, entries and storage are unchanged.
+
 ## file
 
 ```toml
