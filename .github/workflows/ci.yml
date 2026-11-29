@@ -105,6 +105,17 @@ jobs:
           cargo test --locked --no-default-features --lib test_warning_
           cargo test --locked --no-default-features --lib test_forwarded_warning_options_bypass_cache
 
+      - name: Check full-width duration statistics
+        run: |
+          cargo test --locked --no-default-features --lib test_average_duration_full_width
+          cargo test --locked --no-default-features --lib test_print_average_duration_large_counts
+
+      - name: Compare duration statistics with compiled Fortran reference
+        if: runner.os == 'Linux'
+        env:
+          SCCACHE_TEST_FC: gfortran
+        run: cargo test --locked --no-default-features --lib test_average_duration_fortran_reference -- --ignored
+
       - name: Check native compiler launch diagnostics
         run: cargo test --locked --no-default-features --lib test_native_launch_
 

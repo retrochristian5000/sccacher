@@ -59,6 +59,7 @@ mod protocol;
 pub mod server;
 #[cfg(unix)]
 mod startup_event;
+mod stats_math;
 #[doc(hidden)]
 pub mod util;
 

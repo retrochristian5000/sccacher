@@ -1994,11 +1994,7 @@ impl ServerStats {
 
         macro_rules! set_duration_stat {
             ($vec:ident, $dur:expr, $num:expr, $name:expr) => {{
-                let s = if $num > 0 {
-                    $dur / $num as u32
-                } else {
-                    Default::default()
-                };
+                let s = crate::stats_math::average_duration($dur, $num);
                 // name, value, suffix length
                 $vec.push(($name.to_string(), util::fmt_duration_as_secs(&s), 2));
             }};
@@ -2596,6 +2592,38 @@ mod tests {
         let status = runtime.block_on(container.get_status());
 
         assert!(matches!(status, DistInfo::Disabled(_)));
+    }
+
+    #[test]
+    fn test_print_average_duration_large_counts() {
+        let count = 1_u64 << 32;
+        let stats = ServerStats {
+            cache_writes: count,
+            cache_write_duration: Duration::from_secs(count),
+            compilations: count + 1,
+            compiler_write_duration: Duration::from_secs(2 * (count + 1)),
+            cache_hits: PerLanguageCount {
+                counts: HashMap::from([("C/C++".to_string(), count)]),
+                ..Default::default()
+            },
+            cache_read_hit_duration: Duration::from_secs(3 * count),
+            ..Default::default()
+        };
+        let mut writer = StringWriter::new();
+        stats.print(&mut writer, false);
+        let output = writer.get_output();
+        for (name, seconds) in [
+            ("Average cache write", 1),
+            ("Average compiler", 2),
+            ("Average cache read hit", 3),
+        ] {
+            let line = output
+                .lines()
+                .find(|line| line.starts_with(name))
+                .unwrap();
+            let expected = util::fmt_duration_as_secs(&Duration::from_secs(seconds));
+            assert!(line.ends_with(expected.as_str()));
+        }
     }
 
     #[test]
