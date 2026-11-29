@@ -97,6 +97,11 @@ jobs:
       - name: Check archive hash compatibility
         run: cargo test --locked --no-default-features --lib test_archive_hash_preserves_member_digest
 
+      - name: Check native C warning parser
+        run: |
+          cargo test --locked --no-default-features --lib test_warning_
+          cargo test --locked --no-default-features --lib test_forwarded_warning_options_bypass_cache
+
       - name: Check real native C subprocess contract
         run: cargo test --locked --no-default-features --lib test_native_process_contract
 

@@ -383,19 +383,19 @@ where
         match arg.get_data() {
             Some(PreprocessorArgument(value)) if arg.flag_str() == Some("-Wp") => {
                 if value
-                    .to_string_lossy()
-                    .split(',')
-                    .any(|part| warnings::classify(part).is_some())
+                    .as_encoded_bytes()
+                    .split(|&byte| byte == b',')
+                    .any(|part| warnings::classify_bytes(part).is_some())
                 {
                     cannot_cache!("forwarded warning options");
                 }
             }
             Some(PreprocessorArgument(value)) if arg.flag_str() == Some("-Xpreprocessor") => {
-                if warnings::classify(&value.to_string_lossy()).is_some() {
+                if warnings::classify(value).is_some() {
                     cannot_cache!("forwarded warning options");
                 }
             }
-            Some(XClang(value)) if warnings::classify(&value.to_string_lossy()).is_some() => {
+            Some(XClang(value)) if warnings::classify(value).is_some() => {
                 cannot_cache!("forwarded warning options");
             }
             _ => {}
@@ -406,8 +406,7 @@ where
         // common arguments. Known special cases (e.g. GCC pedantic handling)
         // continue through the existing argument table.
         if let Argument::UnknownFlag(ref flag) = arg
-            && warnings::classify(&flag.to_string_lossy())
-                .is_some_and(|option| option != WarningOption::ToolForwarding)
+            && warnings::classify(flag).is_some_and(|option| option != WarningOption::ToolForwarding)
         {
             common_args.push(flag.clone());
             continue;

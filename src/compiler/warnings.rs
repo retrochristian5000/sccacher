@@ -25,29 +25,37 @@ pub(super) enum WarningOption {
     ToolForwarding,
 }
 
-pub(super) fn classify(arg: &str) -> Option<WarningOption> {
+unsafe extern "C" {
+    fn sccache_warning_classify(arg: *const u8, len: usize) -> std::ffi::c_int;
+}
+
+pub(super) fn classify(arg: &std::ffi::OsStr) -> Option<WarningOption> {
+    classify_bytes(arg.as_encoded_bytes())
+}
+
+pub(super) fn classify_bytes(arg: &[u8]) -> Option<WarningOption> {
     use WarningOption::*;
 
-    match arg {
-        "-w" => Some(SuppressAll),
-        "-Werror" | "-pedantic-errors" => Some(Promote),
-        "-Wno-error" => Some(Demote),
-        "-pedantic" => Some(Enable),
-        _ if arg.starts_with("-Wa,") || arg.starts_with("-Wl,") || arg.starts_with("-Wp,") => {
-            Some(ToolForwarding)
-        }
-        _ if arg.starts_with("-Werror=") => Some(Promote),
-        _ if arg.starts_with("-Wno-error=") => Some(Demote),
-        _ if arg.starts_with("-Wno-") => Some(Disable),
-        _ if arg.starts_with("-W") => Some(Enable),
-        _ => None,
+    // SAFETY: the slice is valid for len bytes for the entire call. C only
+    // reads the supplied bytes, never requires NUL termination, and retains
+    // no pointer or allocation. The integer ABI is defined in the C source.
+    match unsafe { sccache_warning_classify(arg.as_ptr(), arg.len()) } {
+        0 => None,
+        1 => Some(Promote),
+        2 => Some(Demote),
+        3 => Some(Enable),
+        4 => Some(Disable),
+        5 => Some(SuppressAll),
+        6 => Some(ToolForwarding),
+        value => unreachable!("invalid native warning classifier result: {value}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::WarningOption::*;
-    use super::classify;
+    use super::{classify, classify_bytes};
+    use std::ffi::OsStr;
 
     #[test]
     fn test_warning_option_templates() {
@@ -69,7 +77,7 @@ mod tests {
             ("-Wl,--fatal-warnings", ToolForwarding),
             ("-Wp,-Wundef", ToolForwarding),
         ] {
-            assert_eq!(classify(arg), Some(expected), "{arg}");
+            assert_eq!(classify(OsStr::new(arg)), Some(expected), "{arg}");
         }
 
         for arg in [
@@ -80,7 +88,38 @@ mod tests {
             "--",
             "-Xclang",
         ] {
-            assert_eq!(classify(arg), None, "{arg}");
+            assert_eq!(classify(OsStr::new(arg)), None, "{arg}");
         }
+    }
+
+    #[test]
+    fn test_warning_option_native_bytes() {
+        let cases: &[(&[u8], Option<super::WarningOption>)] = &[
+            (b"", None),
+            (b"-", None),
+            (b"-Werror", Some(Promote)),
+            (b"-Werror=\xff", Some(Promote)),
+            (b"-Werror\0", Some(Enable)),
+            (b"-Wno-error=\xfe", Some(Demote)),
+            (b"-Wno-error-extra", Some(Disable)),
+            (b"-Wp,\xff", Some(ToolForwarding)),
+            (b"-Wa", Some(Enable)),
+            (b"-W\0\xff", Some(Enable)),
+            (b"-pedantic\xff", None),
+        ];
+        for &(arg, expected) in cases {
+            assert_eq!(classify_bytes(arg), expected, "{arg:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_warning_option_preserves_non_utf8_os_argument() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = b"-Werror=\xff";
+        let arg = OsStr::from_bytes(bytes);
+        assert_eq!(classify(arg), Some(Promote));
+        assert_eq!(arg.as_bytes(), bytes);
     }
 }
