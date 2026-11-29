@@ -97,6 +97,9 @@ jobs:
       - name: Check archive hash compatibility
         run: cargo test --locked --no-default-features --lib test_archive_hash_preserves_member_digest
 
+      - name: Check native preprocessor time macro scanning and hash compatibility
+        run: cargo test --locked --no-default-features --lib test_time_macro_
+
       - name: Check native C warning parser
         run: |
           cargo test --locked --no-default-features --lib test_warning_

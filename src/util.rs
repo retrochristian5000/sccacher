@@ -22,7 +22,6 @@ use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::hash::Hasher;
 use std::io::prelude::*;
@@ -173,177 +172,87 @@ impl Default for Digest {
     }
 }
 
-/// The longest pattern we're looking for is `__TIMESTAMP__`
+/// The longest pattern we're looking for is `__TIMESTAMP__`.
 const MAX_HAYSTACK_LEN: usize = b"__TIMESTAMP__".len();
+const TIME_MACRO_TAIL_LEN: usize = MAX_HAYSTACK_LEN - 1;
+const TIME_MACRO_DATE: std::ffi::c_uint = 1;
+const TIME_MACRO_TIME: std::ffi::c_uint = 2;
+const TIME_MACRO_TIMESTAMP: std::ffi::c_uint = 4;
+const TIME_MACRO_ALL: std::ffi::c_uint = TIME_MACRO_DATE | TIME_MACRO_TIME | TIME_MACRO_TIMESTAMP;
 
 #[cfg(test)]
 pub const MAX_TIME_MACRO_HAYSTACK_LEN: usize = MAX_HAYSTACK_LEN;
 
-/// Used during the chunked hashing process to check for C preprocessor time
-/// macros (namely `__TIMESTAMP__`, `__DATE__`, `__DATETIME__`) while reusing
-/// the same buffer as the hashing function, for efficiency.
-///
-/// See `[Self::find_time_macros]` for details.
+unsafe extern "C" {
+    fn sccache_scan_time_macros(
+        data: *const u8,
+        len: usize,
+        found: std::ffi::c_uint,
+    ) -> std::ffi::c_uint;
+}
+
+fn scan_time_macros(bytes: &[u8], found: std::ffi::c_uint) -> std::ffi::c_uint {
+    // SAFETY: C reads only within the live slice for this call and neither
+    // modifies nor retains the pointer. The mask ABI is defined in time_macros.c.
+    unsafe { sccache_scan_time_macros(bytes.as_ptr(), bytes.len(), found) }
+}
+
+/// Detect literal C preprocessor time macros during chunked hashing.
+/// Rust owns a fixed-size suffix, so even arbitrarily short reads need no
+/// growing allocation or repeated scans of the entire input prefix.
 #[derive(Debug, Default)]
 pub struct TimeMacroFinder {
-    found_date: Cell<bool>,
-    found_time: Cell<bool>,
-    found_timestamp: Cell<bool>,
-    overlap_buffer: [u8; MAX_HAYSTACK_LEN * 2],
-    /// Counter of chunks of full size we've been through. Partial reads do
-    /// not count and are handled separately.
-    full_chunks_counter: usize,
-    /// Contents of the previous read if it was smaller than `MAX_HAYSTACK_LEN`,
-    /// plus MAX_HAYSTACK_LEN bytes of the previous chunk, to account for
-    /// the possibility of partial reads splitting a time macro
-    /// across two calls.
-    previous_small_read: Vec<u8>,
+    found: std::ffi::c_uint,
+    tail: [u8; TIME_MACRO_TAIL_LEN],
+    tail_len: usize,
 }
 
 impl TimeMacroFinder {
-    /// Called for each chunk of a file during the hashing process
-    /// in preprocessor cache mode.
-    ///
-    /// When buffer reading a file, we get something like this:
-    ///
-    /// `[xxxx....aaaa][bbbb....cccc][dddd....eeee][ffff...]`
-    ///
-    /// The brackets represent each buffer chunk. We use the fact that the largest
-    /// pattern we're looking for is `__TIMESTAMP__` to avoid copying the entire
-    /// file to memory and re-searching the entire buffer for each pattern.
-    /// We can check inside each chunk for each pattern, and we use an overlap
-    /// buffer to keep the last `b"__TIMESTAMP__".len()` bytes around from the
-    /// last chunk, to also catch any pattern overlapping two chunks.
-    ///
-    /// In the above case, the overflow buffer would look like:
-    ///
-    /// ```text
-    ///    Chunk 1
-    ///    - aaaa0000
-    ///    Chunk 2
-    ///    - aaaabbbb
-    ///    - cccc0000
-    ///    Chunk 3
-    ///    - ccccdddd
-    ///    - eeee0000
-    ///    Chunk 4
-    ///    - eeeeffff
-    ///    [...]
-    /// ```
-    ///
-    /// We have to be careful to zero out the buffer right after each overlap check,
-    /// otherwise we risk the (unlikely) case of a pattern being spread between the
-    /// start of a chunk and its end.
-    /// Finally, we need to account for partial reads: it's possible that a read
-    /// smaller than the haystack hide a time macro because it spreads it across
-    /// two calls. This makes the example more complicated and isn't necessary
-    /// to get the point of the algorithm across.
-    /// See unit tests for some concrete examples.
+    /// Inspect one chunk and retain at most the longest pattern minus one
+    /// byte for matches that cross any number of read boundaries.
     pub fn find_time_macros(&mut self, visit: &[u8]) {
-        if self.full_chunks_counter == 0 {
-            if visit.len() <= MAX_HAYSTACK_LEN {
-                // The read is smaller than the largest haystack.
-                // We might get called again, if this was an incomplete read.
-                if !self.previous_small_read.is_empty() {
-                    // In a rare pathological case where all reads are small,
-                    // this will grow up to the length of the file.
-                    // It is *very* unlikely and of minor performance
-                    // importance compared to just getting many small reads.
-                    self.previous_small_read.extend(visit);
-                } else {
-                    visit.clone_into(&mut self.previous_small_read);
-                }
-                self.find_macros(&self.previous_small_read);
-                return;
-            }
-            // Copy the right side of the visit to the left of the buffer
-            let right_half = visit.len() - MAX_HAYSTACK_LEN;
-            self.overlap_buffer[..MAX_HAYSTACK_LEN].copy_from_slice(&visit[right_half..]);
+        if visit.is_empty() || self.found == TIME_MACRO_ALL {
+            return;
+        }
+
+        let prefix_len = visit.len().min(TIME_MACRO_TAIL_LEN);
+        let mut boundary = [0; TIME_MACRO_TAIL_LEN * 2];
+        boundary[..self.tail_len].copy_from_slice(&self.tail[..self.tail_len]);
+        let boundary_len = self.tail_len + prefix_len;
+        boundary[self.tail_len..boundary_len].copy_from_slice(&visit[..prefix_len]);
+
+        if self.tail_len != 0 {
+            self.found = scan_time_macros(&boundary[..boundary_len], self.found);
+        }
+        if self.found != TIME_MACRO_ALL {
+            self.found = scan_time_macros(visit, self.found);
+        }
+
+        if visit.len() >= TIME_MACRO_TAIL_LEN {
+            self.tail
+                .copy_from_slice(&visit[visit.len() - TIME_MACRO_TAIL_LEN..]);
+            self.tail_len = TIME_MACRO_TAIL_LEN;
         } else {
-            if visit.len() < MAX_HAYSTACK_LEN {
-                // The read is smaller than the largest haystack.
-                // We might get called again, if this was an incomplete read.
-                if !self.previous_small_read.is_empty() {
-                    self.previous_small_read.extend(visit);
-                } else {
-                    // Since this isn't the first non-small read (counter != 0)
-                    // we need to start from MAX_HAYSTACK_LEN bytes of the previous
-                    // read, otherwise we might miss a complete read followed
-                    // by a small read.
-                    let mut buf = self.overlap_buffer[..MAX_HAYSTACK_LEN].to_owned();
-                    buf.extend(visit);
-                    self.previous_small_read = buf;
-                }
-
-                // zero the right side of the buffer
-                self.overlap_buffer[MAX_HAYSTACK_LEN..].copy_from_slice(&[0; MAX_HAYSTACK_LEN]);
-                // Copy the visit to the right of the buffer, starting from the middle
-                self.overlap_buffer[MAX_HAYSTACK_LEN..MAX_HAYSTACK_LEN + visit.len()]
-                    .copy_from_slice(visit);
-
-                // Check both the concatenation with the previous small read
-                self.find_macros(&self.previous_small_read);
-                // ...and the overlap buffer
-                self.find_macros(&self.overlap_buffer);
-                return;
-            } else {
-                // Copy the left side of the visit to the right of the buffer
-                let left_half = MAX_HAYSTACK_LEN;
-                self.overlap_buffer[left_half..].copy_from_slice(&visit[..left_half]);
-                self.find_macros(&self.overlap_buffer);
-                // zero the buffer
-                self.overlap_buffer = Default::default();
-                // Copy the right side of the visit to the left of the buffer
-                let right_half = visit.len() - MAX_HAYSTACK_LEN;
-                self.overlap_buffer[..MAX_HAYSTACK_LEN].copy_from_slice(&visit[right_half..]);
-            }
-            self.find_macros(&self.overlap_buffer);
-        }
-        // Also check the concatenation with the previous small read
-        if !self.previous_small_read.is_empty() {
-            let mut concatenated = self.previous_small_read.clone();
-            concatenated.extend(visit);
-            self.find_macros(&concatenated);
-        }
-
-        self.find_macros(visit);
-        self.full_chunks_counter += 1;
-        self.previous_small_read.clear();
-    }
-
-    fn find_macros(&self, buffer: &[u8]) {
-        // TODO
-        // This could be made more efficient, either by using a regex for all
-        // three patterns, or by doing some SIMD trickery like `ccache` does.
-        //
-        // `ccache` reads the file twice, so we might actually already be
-        // winning in most cases... though they have an inode cache.
-        // In any case, let's only improve this if it ends up being slow.
-        if memchr::memmem::find(buffer, b"__TIMESTAMP__").is_some() {
-            self.found_timestamp.set(true);
-        }
-        if memchr::memmem::find(buffer, b"__TIME__").is_some() {
-            self.found_time.set(true);
-        }
-        if memchr::memmem::find(buffer, b"__DATE__").is_some() {
-            self.found_date.set(true);
+            self.tail_len = boundary_len.min(TIME_MACRO_TAIL_LEN);
+            self.tail[..self.tail_len]
+                .copy_from_slice(&boundary[boundary_len - self.tail_len..boundary_len]);
         }
     }
 
     pub fn found_time_macros(&self) -> bool {
-        self.found_date() || self.found_time() || self.found_timestamp()
+        self.found != 0
     }
 
     pub fn found_time(&self) -> bool {
-        self.found_time.get()
+        self.found & TIME_MACRO_TIME != 0
     }
 
     pub fn found_date(&self) -> bool {
-        self.found_date.get()
+        self.found & TIME_MACRO_DATE != 0
     }
 
     pub fn found_timestamp(&self) -> bool {
-        self.found_timestamp.get()
+        self.found & TIME_MACRO_TIMESTAMP != 0
     }
 
     pub fn new() -> Self {
@@ -1887,6 +1796,69 @@ mod tests {
         assert!(!finder.found_timestamp());
         finder.find_time_macros(b"TIMESTAMP__ This is larger than the haystack");
         assert!(finder.found_timestamp());
+    }
+
+    #[test]
+    fn test_time_macro_all_chunk_boundaries() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"__DATE__",
+            b"__TIME__",
+            b"__TIMESTAMP__",
+            b"__TIMESTAMP__DATE__",
+            b"__DATE_\0__TIME_\xff__TIMESTAMP_",
+            b"\xff__DATE__\0__TIME____TIMESTAMP__",
+            b"prefix __TIMESTAMP__ suffix __DATE__",
+        ];
+        for &data in cases {
+            let expected = (
+                memchr::memmem::find(data, b"__DATE__").is_some(),
+                memchr::memmem::find(data, b"__TIME__").is_some(),
+                memchr::memmem::find(data, b"__TIMESTAMP__").is_some(),
+            );
+            for first in 0..=data.len() {
+                for second in first..=data.len() {
+                    let mut finder = TimeMacroFinder::new();
+                    for chunk in [&data[..first], &data[first..second], &data[second..]] {
+                        finder.find_time_macros(chunk);
+                        finder.find_time_macros(b"");
+                    }
+                    assert_eq!(
+                        (
+                            finder.found_date(),
+                            finder.found_time(),
+                            finder.found_timestamp()
+                        ),
+                        expected,
+                        "{data:?}, {first}, {second}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_time_macro_bounded_short_reads() {
+        let mut finder = TimeMacroFinder::new();
+        for _ in 0..128 * 1024 {
+            finder.find_time_macros(b"x");
+        }
+        assert!(!finder.found_time_macros());
+        assert_eq!(finder.tail_len, super::TIME_MACRO_TAIL_LEN);
+        for byte in b"__TIMESTAMP__" {
+            finder.find_time_macros(std::slice::from_ref(byte));
+        }
+        assert!(finder.found_timestamp());
+        assert!(!finder.found_time());
+    }
+
+    #[test]
+    fn test_time_macro_hash_unchanged() {
+        let data = b"\xff__DATE__\0__TIME____TIMESTAMP__";
+        let expected = Digest::reader_sync(&data[..]).unwrap();
+        let (actual, finder) = Digest::reader_sync_time_macros(&data[..]).unwrap();
+        assert_eq!(actual, expected);
+        assert!(finder.found_date() && finder.found_time() && finder.found_timestamp());
     }
 
     #[test]

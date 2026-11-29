@@ -3,8 +3,10 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=src/compiler/native/warning_options.c");
+    println!("cargo:rerun-if-changed=src/cache/native/time_macros.c");
     cc::Build::new()
         .file("src/compiler/native/warning_options.c")
+        .file("src/cache/native/time_macros.c")
         .std("c11")
-        .compile("sccache_warning_options");
+        .compile("sccache_native");
 }
