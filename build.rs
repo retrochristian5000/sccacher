@@ -27,6 +27,18 @@ fn main() {
             .flag("-fobjc-exceptions")
             .flag("-fobjc-arc-exceptions")
             .compile("sccache_macos");
+        println!("cargo:rerun-if-changed=src/native/macos/cache_volume.mm");
+        println!("cargo:rerun-if-changed=src/native/macos/cache_volume.hpp");
+        cc::Build::new()
+            .cpp(true)
+            .file("src/native/macos/cache_volume.mm")
+            .std("c++17")
+            .flag("-fobjc-arc")
+            .flag("-fobjc-exceptions")
+            .flag("-fobjc-arc-exceptions")
+            .flag("-fexceptions")
+            .cpp_link_stdlib("c++")
+            .compile("sccache_macos_cpp");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=objc");
     }

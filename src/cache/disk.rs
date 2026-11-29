@@ -84,6 +84,24 @@ fn make_key_path(key: &str) -> Result<PathBuf> {
     Ok(Path::new(&key[0..1]).join(&key[1..2]).join(key))
 }
 
+// The native query is advisory and must run outside the cache lock.
+#[cfg(target_os = "macos")]
+fn annotate_disk_write_error(error: Error, cache: &Mutex<LazyDiskCache>) -> Error {
+    let capacity_error = error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            matches!(io.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+        })
+    });
+    if !capacity_error {
+        return error;
+    }
+    let root = cache.lock().ok().map(|guard| guard.path().to_owned());
+    if let Some(context) = root.as_deref().and_then(crate::macos_cache_volume::volume_context) {
+        return error.context(context);
+    }
+    error
+}
+
 #[async_trait]
 impl Storage for DiskCache {
     async fn get(&self, key: &str) -> Result<Cache> {
@@ -196,15 +214,20 @@ impl Storage for DiskCache {
 
         self.pool
             .spawn_blocking(move || {
-                let start = Instant::now();
-                let mut f = lru
-                    .lock()
-                    .unwrap()
-                    .get_or_init()?
-                    .prepare_add(key, data.len() as u64)?;
-                f.as_file_mut().write_all(&data)?;
-                lru.lock().unwrap().get().unwrap().commit(f)?;
-                Ok(start.elapsed())
+                let result: Result<Duration> = (|| {
+                    let start = Instant::now();
+                    let mut f = lru
+                        .lock()
+                        .unwrap()
+                        .get_or_init()?
+                        .prepare_add(key, data.len() as u64)?;
+                    f.as_file_mut().write_all(&data)?;
+                    lru.lock().unwrap().get().unwrap().commit(f)?;
+                    Ok(start.elapsed())
+                })();
+                #[cfg(target_os = "macos")]
+                let result = result.map_err(|error| annotate_disk_write_error(error, &lru));
+                result
             })
             .await?
     }
@@ -279,6 +302,30 @@ impl Storage for DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_macos_cache_volume_write_error_context() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(LazyDiskCache::Uninit {
+            root: root.path().as_os_str().to_owned(),
+            max_size: 1024,
+        });
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let error = Error::new(LruError::Io(std::io::Error::from_raw_os_error(errno)));
+            let error = annotate_disk_write_error(error, &cache);
+            assert!(error.to_string().contains("macOS cache volume context"));
+            assert!(error.chain().any(|cause| {
+                cause.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.raw_os_error() == Some(errno))
+            }));
+        }
+        let error = Error::new(std::io::Error::from_raw_os_error(libc::EACCES));
+        let error = annotate_disk_write_error(error, &cache);
+        assert!(!error.to_string().contains("macOS cache volume context"));
+        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().raw_os_error(),
+                   Some(libc::EACCES));
+    }
 
     #[test]
     fn test_disk_cache_key_paths() {
