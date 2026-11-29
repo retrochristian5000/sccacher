@@ -831,6 +831,10 @@ pub fn run_command(cmd: Command) -> Result<i32> {
             match fmt {
                 StatsFormat::Text => stats.print(advanced),
                 StatsFormat::Json => serde_json::to_writer(&mut io::stdout(), &stats)?,
+                StatsFormat::Csv => {
+                    let mut stdout = io::stdout().lock();
+                    stats.stats.write_csv(&mut stdout)?;
+                }
             }
         }
         Command::DebugPreprocessorCacheEntries => {

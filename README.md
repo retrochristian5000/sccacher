@@ -180,6 +180,20 @@ You can run `sccache --stop-server` to terminate the server. It will also termin
 
 Running `sccache --show-stats` will print a summary of cache statistics.
 
+The WHP fork also supports `sccache --show-stats --stats-format csv` for
+aggregate performance measurements. It emits a fixed `metric,value,unit`
+header followed by cumulative integer counts and elapsed nanosecond totals
+(`count` and `ns`). The output is deterministic, uses CRLF record endings,
+and does not include cache paths, compiler names or arbitrary reason strings.
+Both ordinary and advanced statistics requests produce the same aggregate CSV;
+use JSON for detailed per-language and multi-level statistics.
+
+Capture separate snapshots before and after a build to calculate counter
+deltas and interval averages. A daemon restart or counter reset invalidates
+such comparisons. Elapsed durations are not CPU time and may overlap across
+parallel requests. CSV export does not enable per-compilation tracing or
+change the daemon protocol, cache keys, or dependency set.
+
 Some notes about using `sccache` with [Jenkins](https://jenkins.io) are [here](docs/Jenkins.md).
 
 To use sccache with cmake, provide the following command line arguments to cmake 3.4 or newer:

@@ -1984,6 +1984,43 @@ impl ServerStatsWriter for StdoutServerStatsWriter {
 }
 
 impl ServerStats {
+    /// Write a stable aggregate CSV snapshot, using raw counters and integer
+    /// nanoseconds so consumers can compute interval deltas without rounding.
+    /// Only fixed identifiers and numbers are emitted: no paths or arbitrary
+    /// compiler/reason strings, and no extra work on the compile path.
+    pub fn write_csv(&self, writer: &mut impl Write) -> io::Result<()> {
+        write!(writer, "metric,value,unit\r\n")?;
+        for (metric, value) in [
+            ("compile_requests", self.compile_requests),
+            ("requests_executed", self.requests_executed),
+            ("requests_unsupported_compiler", self.requests_unsupported_compiler),
+            ("requests_not_compile", self.requests_not_compile),
+            ("requests_not_cacheable", self.requests_not_cacheable),
+            ("cache_hits", self.cache_hits.all()),
+            ("cache_misses", self.cache_misses.all()),
+            ("cache_errors", self.cache_errors.all()),
+            ("cache_timeouts", self.cache_timeouts),
+            ("cache_read_errors", self.cache_read_errors),
+            ("cache_write_errors", self.cache_write_errors),
+            ("cache_writes", self.cache_writes),
+            ("non_cacheable_compilations", self.non_cacheable_compilations),
+            ("forced_recaches", self.forced_recaches),
+            ("compilations", self.compilations),
+            ("compile_fails", self.compile_fails),
+            ("dist_errors", self.dist_errors),
+        ] {
+            write!(writer, "{metric},{value},count\r\n")?;
+        }
+        for (metric, duration) in [
+            ("cache_write_duration", self.cache_write_duration),
+            ("cache_read_hit_duration", self.cache_read_hit_duration),
+            ("compiler_write_duration", self.compiler_write_duration),
+        ] {
+            write!(writer, "{metric},{},ns\r\n", duration.as_nanos())?;
+        }
+        Ok(())
+    }
+
     fn record_not_cacheable(&mut self, why: &str, extra_info: Option<&str>) {
         self.requests_not_cacheable += 1;
         let reason = match (why, extra_info) {
@@ -2652,6 +2689,53 @@ mod tests {
         for value in ["", "0", "-1", "+2", " 2", "257", "999999999999999999999999", "two"] {
             assert!(server_worker_threads(8, true, Some(OsStr::new(value))).is_err());
         }
+    }
+
+    #[test]
+    fn test_csv_stats_snapshot() {
+        let stats = ServerStats {
+            compile_requests: u64::MAX,
+            cache_hits: PerLanguageCount {
+                counts: HashMap::from([("C/C++".to_string(), 2), ("Rust".to_string(), 3)]),
+                ..Default::default()
+            },
+            cache_write_duration: Duration::new(u64::MAX, 999_999_999),
+            cache_read_hit_duration: Duration::new(1, 42),
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        stats.write_csv(&mut bytes).unwrap();
+        let csv = String::from_utf8(bytes).unwrap();
+        assert!(csv.starts_with("metric,value,unit\r\n"));
+        assert!(csv.ends_with("\r\n"));
+        let rows: Vec<_> = csv.split_terminator("\r\n").collect();
+        assert_eq!(rows.len(), 21);
+        assert_eq!(rows[1], "compile_requests,18446744073709551615,count");
+        assert!(rows.contains(&"cache_hits,5,count"));
+        assert!(rows.contains(&"cache_misses,0,count"));
+        assert!(rows.contains(&"cache_write_duration,18446744073709551615999999999,ns"));
+        assert!(rows.contains(&"cache_read_hit_duration,1000000042,ns"));
+        assert!(!csv.contains("C/C++"));
+        let mut second = Vec::new();
+        stats.write_csv(&mut second).unwrap();
+        assert_eq!(csv.as_bytes(), second.as_slice());
+    }
+
+    #[test]
+    fn test_csv_propagates_write_failure() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert_eq!(
+            ServerStats::default().write_csv(&mut FailingWriter).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub enum StatsFormat {
     #[default]
     Text,
     Json,
+    Csv,
 }
 
 impl StatsFormat {
@@ -34,6 +35,7 @@ impl StatsFormat {
         match self {
             Self::Text => "text",
             Self::Json => "json",
+            Self::Csv => "csv",
         }
     }
 }
@@ -45,6 +47,7 @@ impl FromStr for StatsFormat {
         match s {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
+            "csv" => Ok(Self::Csv),
             _ => bail!("Unrecognized stats format: {:?}", s),
         }
     }
@@ -334,5 +337,19 @@ pub fn try_parse() -> Result<Command> {
                 unreachable!("Either the arg group or env variable should provide a command");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stats_format_tests {
+    use super::*;
+
+    #[test]
+    fn csv_stats_format() {
+        assert_eq!("csv".parse::<StatsFormat>().unwrap().as_str(), "csv");
+        assert_eq!(StatsFormat::default().as_str(), "text");
+        assert_eq!(StatsFormat::Json.as_str(), "json");
+        assert!("other".parse::<StatsFormat>().is_err());
+        assert!(StatsFormat::value_variants().iter().any(|v| matches!(v, StatsFormat::Csv)));
     }
 }
