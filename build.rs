@@ -16,4 +16,18 @@ fn main() {
         native.file("src/native/launch.c");
     }
     native.compile("sccache_native");
+
+    // Compile Objective-C only for a macOS target, not merely a macOS host.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/native/macos/host_resources.m");
+        cc::Build::new()
+            .file("src/native/macos/host_resources.m")
+            .std("c11")
+            .flag("-fobjc-arc")
+            .flag("-fobjc-exceptions")
+            .flag("-fobjc-arc-exceptions")
+            .compile("sccache_macos");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=objc");
+    }
 }

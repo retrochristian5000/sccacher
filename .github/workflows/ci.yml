@@ -108,6 +108,10 @@ jobs:
       - name: Check native compiler launch diagnostics
         run: cargo test --locked --no-default-features --lib test_native_launch_
 
+      - name: Check macOS Foundation host resource bridge
+        if: runner.os == 'macOS'
+        run: cargo test --locked --no-default-features --lib test_macos_host_resource_
+
       - name: Check real native C subprocess contract
         run: cargo test --locked --no-default-features --lib test_native_process_contract
 

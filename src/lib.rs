@@ -48,6 +48,8 @@ mod darwin_mcontext;
 pub mod dist;
 mod jobserver;
 pub mod lru_disk_cache;
+#[cfg(target_os = "macos")]
+mod macos_host;
 mod mock_command;
 mod native_launch;
 mod net;

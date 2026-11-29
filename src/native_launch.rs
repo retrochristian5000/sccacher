@@ -52,6 +52,16 @@ pub(crate) fn annotate(tool: &str, program: &OsStr, error: io::Error) -> anyhow:
         message.push_str(": ");
         message.push_str(&hint);
     }
+    // Only resource-related failures warrant a Foundation query. The
+    // original errno stays authoritative; these values are advisory.
+    #[cfg(target_os = "macos")]
+    if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::ENOMEM))
+        && let Some(context) = crate::macos_host::resource_context()
+    {
+        message.push_str("; ");
+        message.push_str(&context);
+    }
+
     anyhow::Error::new(error).context(message)
 }
 
@@ -84,5 +94,28 @@ mod tests {
         }
         assert!(hint(&io::Error::from_raw_os_error(libc::EINVAL)).is_none());
         assert!(hint(&io::Error::other("unknown")).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_native_launch_macos_resource_context() {
+        for errno in [libc::EAGAIN, libc::ENOMEM] {
+            let error = annotate(
+                "compiler",
+                OsStr::new("clang"),
+                io::Error::from_raw_os_error(errno),
+            );
+            assert!(error.to_string().contains("macOS host context (not a cause)"));
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+                Some(errno)
+            );
+        }
+        let missing = annotate(
+            "compiler",
+            OsStr::new("clang"),
+            io::Error::from_raw_os_error(libc::ENOENT),
+        );
+        assert!(!missing.to_string().contains("macOS host context"));
     }
 }
