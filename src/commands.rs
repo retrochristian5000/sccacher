@@ -784,29 +784,31 @@ where
 
 /// Run `cmd` and return the process exit status.
 pub fn run_command(cmd: Command) -> Result<i32> {
-    // LLD is a linker, not a cacheable compiler. Preserve its invocation name
-    // (including symlink aliases), streams and inherited environment. Do not
-    // probe it as a C/Rust compiler or require a cache daemon.
+    // LLD and explicit bypass requests must not load cache configuration,
+    // probe the compiler, preprocess inputs or connect to the cache daemon.
+    // Preserve the invocation name, streams and inherited environment.
     if let Command::Compile {
         exe, cmdline, cwd, ..
     } = &cmd
-        && is_lld(Path::new(exe))
+        && (is_lld(Path::new(exe))
+            || env::var_os("SCCACHE_BYPASS").as_deref() == Some(OsStr::new("1")))
     {
+        let role = if is_lld(Path::new(exe)) { "linker" } else { "compiler" };
         let executable = which_in(exe, env::var_os("PATH"), cwd)?;
-        debug!("Running LLD directly: {}", executable.display());
+        debug!("Running {role} directly: {}", executable.display());
         let status = process::Command::new(&executable)
             .args(cmdline)
             .current_dir(cwd)
             .status()
             .map_err(|error| {
-                crate::native_launch::annotate("linker", executable.as_os_str(), error)
+                crate::native_launch::annotate(role, executable.as_os_str(), error)
             })?;
         return if let Some(code) = status.code() {
             Ok(code)
         } else if let Some(signal) = status_signal(status) {
-            report_process_signal("linker", signal, &mut io::stderr())
+            report_process_signal(role, signal, &mut io::stderr())
         } else {
-            bail!("Linker exited without an exit code or signal")
+            bail!("{role} exited without an exit code or signal")
         };
     }
 

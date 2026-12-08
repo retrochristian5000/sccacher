@@ -264,6 +264,7 @@ export SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY="all"
 * `SCCACHE_DIR` local on disk artifact cache directory
 * `SCCACHE_CACHE_SIZE` maximum size of the local on disk cache i.e. `2G` - default is 10G
 * `SCCACHE_DIRECT` enable/disable preprocessor caching (see [the local doc](Local.md))
+* `SCCACHE_BYPASS=1` (WHP fork) runs compiler invocations directly, without loading cache configuration, compiler identification, preprocessing, hashing, distributed compilation or daemon communication. The original arguments, working directory, environment and compiler status are preserved. Other values leave normal behavior unchanged. Cache administration commands are unaffected. Unlike `SCCACHE_NO_CACHE`, this does not collect compile statistics.
 * `SCCACHE_LOCAL_RW_MODE` the mode that the cache will operate in (`READ_ONLY` or `READ_WRITE`)
 
 #### s3 compatible
