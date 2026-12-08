@@ -1787,6 +1787,31 @@ mod test {
     }
 
     #[test]
+    fn test_firmware_metadata_and_code_mode_flags_are_preserved() {
+        for clang in [false, true] {
+            let args = stringvec![
+                "-c", "foo.c", "-o", "foo.o", "-m16", "-march=i386",
+                "-g", "-g0", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"
+            ];
+            let parsed = if clang {
+                parse_arguments_clang(args, false)
+            } else {
+                parse_arguments_(args, false)
+            };
+            match parsed {
+                CompilerArguments::Ok(args) => assert_eq!(
+                    ovec![
+                        "-m16", "-march=i386", "-g", "-g0",
+                        "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"
+                    ],
+                    args.common_args
+                ),
+                other => panic!("Unexpected firmware parse result: {:?}", other),
+            }
+        }
+    }
+
+    #[test]
     fn test_parse_arguments_extra() {
         let args = stringvec!["-c", "foo.cc", "-fabc", "-o", "foo.o", "-mxyz"];
         let ParsedArguments {

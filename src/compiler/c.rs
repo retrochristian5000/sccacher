@@ -47,6 +47,14 @@ use crate::errors::*;
 use super::CacheControl;
 use super::preprocessor_cache::PreprocessorCacheEntry;
 
+fn preprocessor_cache_allowed(
+    configured: bool,
+    too_hard: bool,
+    cache_control: CacheControl,
+) -> bool {
+    configured && !too_hard && cache_control != CacheControl::ForceNoCache
+}
+
 /// A generic implementation of the `Compiler` trait for C/C++ compilers.
 #[derive(Clone)]
 pub struct CCompiler<I>
@@ -442,9 +450,12 @@ where
         let needs_preprocessing = self.parsed_args.language.needs_c_preprocessing();
 
         let use_preprocessor_cache_mode = if needs_preprocessing {
-            let can_use_preprocessor_cache_mode = preprocessor_cache_mode_config
-                .use_preprocessor_cache_mode
-                && !too_hard_for_preprocessor_cache_mode;
+            // No-cache requests must not create direct-mode entries either.
+            let can_use_preprocessor_cache_mode = preprocessor_cache_allowed(
+                preprocessor_cache_mode_config.use_preprocessor_cache_mode,
+                too_hard_for_preprocessor_cache_mode,
+                cache_control,
+            );
 
             let mut use_preprocessor_cache_mode = can_use_preprocessor_cache_mode;
 
@@ -1647,6 +1658,15 @@ mod test {
     use std::{collections::VecDeque, sync::Mutex};
 
     use super::*;
+
+    #[test]
+    fn test_no_cache_disables_preprocessor_cache() {
+        assert!(!preprocessor_cache_allowed(true, false, CacheControl::ForceNoCache));
+        assert!(preprocessor_cache_allowed(true, false, CacheControl::Default));
+        assert!(preprocessor_cache_allowed(true, false, CacheControl::ForceRecache));
+        assert!(!preprocessor_cache_allowed(false, false, CacheControl::Default));
+        assert!(!preprocessor_cache_allowed(true, true, CacheControl::Default));
+    }
 
     #[test]
     fn test_same_content() {
