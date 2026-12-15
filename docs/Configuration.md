@@ -265,6 +265,7 @@ export SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY="all"
 * `SCCACHE_CACHE_SIZE` maximum size of the local on disk cache i.e. `2G` - default is 10G
 * `SCCACHE_DIRECT` enable/disable preprocessor caching (see [the local doc](Local.md))
 * `SCCACHE_BYPASS=1` (WHP fork) runs compiler invocations directly, without loading cache configuration, compiler identification, preprocessing, hashing, distributed compilation or daemon communication. The original arguments, working directory, environment and compiler status are preserved. Other values leave normal behavior unchanged. Cache administration commands are unaffected. Unlike `SCCACHE_NO_CACHE`, this does not collect compile statistics.
+* `SCCACHE_PCH_PRODUCER_BYPASS=1` (WHP fork) uses the same direct execution path for explicit `clang`/`clang++` PCH producers (`-x c++-header` and other header languages, or `-Xclang -emit-pch`). It is opt-in and does not expand response files or recognize other driver aliases. PCH consumers retain normal object caching and run locally on cache misses rather than using distributed preprocessed commands. Producer bypass does not collect compile statistics.
 * `SCCACHE_LOCAL_RW_MODE` the mode that the cache will operate in (`READ_ONLY` or `READ_WRITE`)
 
 #### s3 compatible

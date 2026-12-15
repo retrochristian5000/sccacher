@@ -1871,6 +1871,42 @@ mod test {
     }
 
     #[test]
+    #[cfg(feature = "dist-client")]
+    fn test_pch_consumer_stays_local_and_cacheable() {
+        let f = TestFixture::new();
+        let generate = |parsed: ParsedArguments| {
+            let mut transformer = dist::PathTransformer::new();
+            gcc::generate_compile_commands(
+                &mut transformer,
+                &f.bins[0],
+                &parsed,
+                f.tempdir.path(),
+                &[],
+                CCompilerKind::Clang,
+                false,
+                language_to_clang_arg,
+            )
+            .unwrap()
+        };
+
+        let ordinary = parses!("-c", "foo.cc", "-o", "foo.o");
+        assert!(generate(ordinary).1.is_some());
+
+        let direct = parses!(
+            "-c", "foo.cc", "-o", "foo.o", "-include-pch", "header.pch"
+        );
+        let forwarded = parses!(
+            "-c", "foo.cc", "-o", "foo.o",
+            "-Xclang", "-include-pch", "-Xclang", "header.pch"
+        );
+        for parsed in [direct, forwarded] {
+            let (_, remote, cacheable) = generate(parsed);
+            assert!(remote.is_none());
+            assert_eq!(Cacheable::Yes, cacheable);
+        }
+    }
+
+    #[test]
     fn test_compile_clang_cuda_does_not_dist_compile() {
         let creator = new_creator();
         let f = TestFixture::new();

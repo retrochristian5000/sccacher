@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/whp-clang-pch-cache.yml'
+      - 'src/commands.rs'
+      - 'tests/bypass.rs'
       - 'src/compiler/c.rs'
       - 'src/compiler/clang.rs'
       - 'src/compiler/gcc.rs'
@@ -28,6 +30,12 @@ jobs:
 
       - name: Build local sccacher (no optional backends)
         run: cargo build --locked --no-default-features --bin sccache
+
+      - name: Verify opt-in PCH producer bypass
+        run: cargo test --locked --no-default-features --test bypass
+
+      - name: Verify local PCH consumer command with distribution enabled
+        run: cargo test --locked --no-default-features --features dist-client --lib test_pch_consumer_stays_local_and_cacheable
 
       - name: Exercise Clang PCH producers and C++ object cache hits
         run: |

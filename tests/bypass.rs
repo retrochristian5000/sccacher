@@ -73,3 +73,43 @@ fn bypass_preserves_compiler_signal() {
         format!("sccache: compiler terminated by signal {} (SIGSEGV)\n", libc::SIGSEGV)
     );
 }
+
+#[test]
+fn pch_producer_bypass_is_opt_in_and_preserves_consumers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let compiler = tmp.path().join("clang++");
+    fs::write(&compiler, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 23\n").unwrap();
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = tmp.path().join("invalid.toml");
+    fs::write(&config, "[invalid").unwrap();
+
+    let run = |args: &[&str], enabled: &str| {
+        Command::new(env!("CARGO_BIN_EXE_sccache"))
+            .arg(&compiler)
+            .args(args)
+            .env("SCCACHE_CONF", &config)
+            .env("SCCACHE_BYPASS", "0")
+            .env("SCCACHE_PCH_PRODUCER_BYPASS", enabled)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["-x", "c++-header", "-c", "header with spaces.hxx"][..],
+        &["-Xclang", "-emit-pch", "-c", "cmake_pch.hxx.cxx"][..],
+    ] {
+        let output = run(args, "1");
+        assert_eq!(output.status.code(), Some(23));
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), args.join("\n") + "\n");
+        assert!(run(args, "0").stdout.is_empty());
+    }
+    for args in [
+        &["-include-pch", "header.pch", "-c", "user.cc"][..],
+        &["-Xclang", "-include-pch", "-Xclang", "header.pch", "-c", "user.cc"][..],
+        &["-c", "user.cc"][..],
+        &["--", "-Xclang", "-emit-pch"][..],
+    ] {
+        let output = run(args, "1");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

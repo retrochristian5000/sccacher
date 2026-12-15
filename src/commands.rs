@@ -782,6 +782,23 @@ where
     Ok(exit_code)
 }
 
+// Recognize explicit producer forms without probing the compiler or expanding
+// response files. Unrecognized invocations keep the normal cache path.
+fn explicit_clang_pch_producer(exe: &Path, args: &[OsString]) -> bool {
+    if !matches!(exe.file_stem().and_then(OsStr::to_str), Some("clang" | "clang++")) {
+        return false;
+    }
+    let args = &args[..args.iter().position(|arg| arg == "--").unwrap_or(args.len())];
+    args.windows(2).any(|pair| {
+        (pair[0] == "-Xclang" && pair[1] == "-emit-pch")
+            || (pair[0] == "-x"
+                && matches!(
+                    pair[1].to_str(),
+                    Some("c-header" | "c++-header" | "objective-c-header" | "objective-c++-header")
+                ))
+    })
+}
+
 /// Run `cmd` and return the process exit status.
 pub fn run_command(cmd: Command) -> Result<i32> {
     // LLD and explicit bypass requests must not load cache configuration,
@@ -791,7 +808,9 @@ pub fn run_command(cmd: Command) -> Result<i32> {
         exe, cmdline, cwd, ..
     } = &cmd
         && (is_lld(Path::new(exe))
-            || env::var_os("SCCACHE_BYPASS").as_deref() == Some(OsStr::new("1")))
+            || env::var_os("SCCACHE_BYPASS").as_deref() == Some(OsStr::new("1"))
+            || (env::var_os("SCCACHE_PCH_PRODUCER_BYPASS").as_deref() == Some(OsStr::new("1"))
+                && explicit_clang_pch_producer(Path::new(exe), cmdline)))
     {
         let role = if is_lld(Path::new(exe)) { "linker" } else { "compiler" };
         let executable = which_in(exe, env::var_os("PATH"), cwd)?;

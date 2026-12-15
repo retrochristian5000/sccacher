@@ -1165,9 +1165,13 @@ where
     //    device preprocessor outputs and cannot compile preprocessed CUDA files.
     // 3. The dist command does not carry the -arch flags, so a multi-arch
     //    compilation would come back with a single-arch object.
+    // 4. Clang PCH consumers need the serialized AST and local compiler context;
+    //    the distributed preprocessed command does not preserve -include-pch.
     let dist_command = if has_verbose_flag
         || parsed_args.language == Language::Cuda
         || parsed_args.is_multiarch()
+        || (kind == CCompilerKind::Clang
+            && parsed_args.preprocessor_args.iter().any(|arg| arg == "-include-pch"))
     {
         None
     } else {
