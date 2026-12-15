@@ -10,6 +10,7 @@ on:
       - 'src/compiler/c.rs'
       - 'src/compiler/clang.rs'
       - 'src/compiler/gcc.rs'
+      - 'src/compiler/gcc/**'
       - 'tests/integration/scripts/test-clang.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -30,6 +31,9 @@ jobs:
 
       - name: Build local sccacher (no optional backends)
         run: cargo build --locked --no-default-features --bin sccache
+
+      - name: Verify shared GCC and Clang command module
+        run: cargo test --locked --no-default-features --lib compiler::gcc::test::
 
       - name: Verify opt-in PCH producer bypass
         run: cargo test --locked --no-default-features --test bypass
