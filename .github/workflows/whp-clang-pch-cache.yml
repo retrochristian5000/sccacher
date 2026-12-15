@@ -33,7 +33,8 @@ jobs:
         run: cargo build --locked --no-default-features --bin sccache
 
       - name: Verify shared GCC and Clang command module
-        run: cargo test --locked --no-default-features --lib compiler::gcc::test::
+        run: |
+          cargo test --locked --no-default-features --lib 'compiler::gcc::test::'
 
       - name: Verify opt-in PCH producer bypass
         run: cargo test --locked --no-default-features --test bypass
