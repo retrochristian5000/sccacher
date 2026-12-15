@@ -1,7 +1,7 @@
 // Copyright 2026 WHP contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Read-only, best-effort disk capacity context for failed macOS cache writes.
+//! Read-only, best-effort volume context for failed macOS cache writes.
 
 use std::ffi::{CString, c_char, c_uint};
 use std::os::unix::ffi::OsStrExt;
@@ -17,6 +17,19 @@ unsafe extern "C" {
 
 const FILESYSTEM_AVAILABLE: c_uint = 1;
 const OPPORTUNISTIC_CAPACITY: c_uint = 2;
+const CASE_SENSITIVE: c_uint = 1 << 2;
+const CASE_PRESERVING: c_uint = 1 << 4;
+const ENCRYPTED: c_uint = 1 << 6;
+
+fn volume_boolean(mask: c_uint, known: c_uint) -> &'static str {
+    if mask & known == 0 {
+        "unknown"
+    } else if mask & (known << 1) != 0 {
+        "yes"
+    } else {
+        "no"
+    }
+}
 
 pub(crate) fn volume_context(path: &Path) -> Option<String> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -35,9 +48,12 @@ pub(crate) fn volume_context(path: &Path) -> Option<String> {
     if mask & OPPORTUNISTIC_CAPACITY != 0 {
         fields.push(format!("opportunistic capacity estimate bytes={opportunistic}"));
     }
-    if fields.is_empty() {
+    if mask == 0 {
         return None;
     }
+    fields.push(format!("case-sensitive={}", volume_boolean(mask, CASE_SENSITIVE)));
+    fields.push(format!("case-preserving={}", volume_boolean(mask, CASE_PRESERVING)));
+    fields.push(format!("volume encrypted={}", volume_boolean(mask, ENCRYPTED)));
     Some(format!("macOS cache volume context (advisory): {}", fields.join(", ")))
 }
 
@@ -53,7 +69,20 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let context = volume_context(&directory).expect("filesystem capacity");
         assert!(context.contains("filesystem available bytes="));
+        assert!(context.contains("case-sensitive="));
+        assert!(context.contains("case-preserving="));
+        assert!(context.contains("volume encrypted="));
         assert!(!context.contains("cache with spaces"));
+    }
+
+    #[test]
+    fn test_volume_boolean_validity() {
+        for known in [CASE_SENSITIVE, CASE_PRESERVING, ENCRYPTED] {
+            assert_eq!(volume_boolean(0, known), "unknown");
+            assert_eq!(volume_boolean(known << 1, known), "unknown");
+            assert_eq!(volume_boolean(known, known), "no");
+            assert_eq!(volume_boolean(known | (known << 1), known), "yes");
+        }
     }
 
     #[test]

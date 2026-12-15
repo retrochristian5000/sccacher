@@ -71,9 +71,11 @@ impl DiskCache {
     }
 }
 
-/// Validate digest-shaped cache keys before using them as filesystem paths.
+/// Accept only the lowercase digest spelling produced by util::hex.
+/// Do not let case-insensitive volumes alias distinct cache path strings.
 fn valid_cache_key(key: &str) -> bool {
-    key.len() >= 3 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+    key.len() >= 3
+        && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Make a path to the cache entry with key `key`.
@@ -333,7 +335,7 @@ mod tests {
             make_key_path("012345abcdef").unwrap(),
             Path::new("0").join("1").join("012345abcdef")
         );
-        for invalid in ["", "0", "01", "../escape", "ab/escape", "éabc"] {
+        for invalid in ["", "0", "01", "../escape", "ab/escape", "éabc", "ABC", "abC"] {
             assert!(make_key_path(invalid).is_err(), "{invalid}");
         }
     }
@@ -359,6 +361,11 @@ mod tests {
             assert!(matches!(disk.get_path("éabc").await, GetPathResult::Miss));
             assert!(disk.put_raw("../escape", Bytes::new()).await.is_err());
             assert!(disk.get_preprocessor_cache_entry("ab").await.unwrap().is_none());
+            assert!(disk.get("abC").await.is_err());
+            assert!(disk.get_raw("ABC").await.is_err());
+            assert!(matches!(disk.get_path("aBc").await, GetPathResult::Miss));
+            assert!(disk.put_raw("abC", Bytes::new()).await.is_err());
+            assert!(disk.get_preprocessor_cache_entry("Abc").await.unwrap().is_none());
         });
     }
 
