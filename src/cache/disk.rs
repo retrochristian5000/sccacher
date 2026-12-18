@@ -86,6 +86,16 @@ fn make_key_path(key: &str) -> Result<PathBuf> {
     Ok(Path::new(&key[0..1]).join(&key[1..2]).join(key))
 }
 
+fn write_preprocessor_cache_entry(
+    entry: &PreprocessorCacheEntry,
+    output: impl Write,
+) -> Result<()> {
+    let mut writer = BufWriter::new(output);
+    entry.serialize_to(&mut writer)?;
+    writer.flush()?;
+    Ok(())
+}
+
 // The native query is advisory and must run outside the cache lock.
 #[cfg(target_os = "macos")]
 fn annotate_disk_write_error(error: Error, cache: &Mutex<LazyDiskCache>) -> Error {
@@ -283,21 +293,21 @@ impl Storage for DiskCache {
         if !valid_cache_key(key) {
             return Err(anyhow!("Invalid preprocessor cache key"));
         }
+        let cache = self.preprocessor_cache.clone();
         let key = normalize_key(key);
-        let mut f = self
-            .preprocessor_cache
-            .lock()
-            .unwrap()
-            .get_or_init()?
-            .prepare_add(key, 0)?;
-        preprocessor_cache_entry.serialize_to(BufWriter::new(f.as_file_mut()))?;
-        Ok(self
-            .preprocessor_cache
-            .lock()
-            .unwrap()
-            .get()
-            .unwrap()
-            .commit(f)?)
+        self.pool
+            .spawn_blocking(move || {
+                let result: Result<()> = (|| {
+                    let mut f = cache.lock().unwrap().get_or_init()?.prepare_add(key, 0)?;
+                    write_preprocessor_cache_entry(&preprocessor_cache_entry, f.as_file_mut())?;
+                    cache.lock().unwrap().get().unwrap().commit(f)?;
+                    Ok(())
+                })();
+                #[cfg(target_os = "macos")]
+                let result = result.map_err(|error| annotate_disk_write_error(error, &cache));
+                result
+            })
+            .await?
     }
 }
 
@@ -327,6 +337,68 @@ mod tests {
         assert!(!error.to_string().contains("macOS cache volume context"));
         assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().raw_os_error(),
                    Some(libc::EACCES));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_preprocessor_cache_reports_buffered_write_errors() {
+        struct FailingWriter(i32);
+
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from_raw_os_error(self.0))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let error = write_preprocessor_cache_entry(
+                &PreprocessorCacheEntry::new(),
+                FailingWriter(errno),
+            )
+            .unwrap_err();
+            assert!(error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.raw_os_error() == Some(errno))
+            }));
+        }
+    }
+
+    #[test]
+    fn test_preprocessor_cache_entry_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cache = DiskCache::new(
+            dir.path(),
+            1024 * 1024,
+            runtime.handle(),
+            PreprocessorCacheModeConfig::default(),
+            CacheMode::ReadWrite,
+            vec![],
+        );
+        let entry = PreprocessorCacheEntry::new();
+        runtime.block_on(async {
+            cache
+                .put_preprocessor_cache_entry("abcdef", entry.clone())
+                .await
+                .unwrap();
+            let mut file = cache
+                .get_preprocessor_cache_entry("abcdef")
+                .await
+                .unwrap()
+                .unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert!(!bytes.is_empty());
+            assert_eq!(PreprocessorCacheEntry::read(&bytes).unwrap(), entry);
+        });
     }
 
     #[test]

@@ -369,10 +369,10 @@ When using Entra ID, credentials are read from the ambient `AZURE_*` environment
 
 ### macOS cache volume diagnostics
 
-On macOS, local disk cache capacity errors (`ENOSPC` or `EDQUOT`) may include
-advisory volume information: available and opportunistic capacity, case
-sensitivity, case preservation, and the volume encryption property reported by
-Foundation. Unsupported properties are `unknown`. The encryption property is
+On macOS, local object and preprocessor cache writes that fail with `ENOSPC`
+or `EDQUOT` may include advisory volume information: available and
+opportunistic capacity, case sensitivity, case preservation, and the volume
+encryption property reported by Foundation. Unsupported properties are `unknown`. The encryption property is
 not a FileVault status or a measurement of cryptographic overhead. No volume
 probe is added to successful cache accesses, and compiler paths are not folded
 or Unicode-normalized. Local disk cache keys use the canonical lowercase hex
