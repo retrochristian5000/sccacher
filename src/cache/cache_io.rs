@@ -15,11 +15,12 @@ use crate::errors::*;
 use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::io::{Cursor, Read, Seek, Write};
+use std::io::{Cursor, ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
-use zip::write::FileOptions;
+use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{read::ZipFile, write::FileOptions};
 
 /// Cache object sourced by a file.
 #[derive(Clone)]
@@ -105,11 +106,26 @@ impl CacheRead {
         T: Write,
     {
         let file = self.zip.by_name(name).or(Err(DecompressionFailure))?;
+        Self::decode_object(file, to)
+    }
+
+    fn decode_object(file: ZipFile<'_>, to: &mut impl Write) -> Result<Option<u32>> {
         if file.compression() != CompressionMethod::Stored {
             bail!(DecompressionFailure);
         }
         let mode = file.unix_mode();
-        zstd::stream::copy_decode(file, to).or(Err(DecompressionFailure))?;
+        let mut decoder = zstd::stream::read::Decoder::new(file).or(Err(DecompressionFailure))?;
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            let size = match decoder.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(size) => size,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return Err(DecompressionFailure.into()),
+            };
+            // A destination I/O error must not turn a cache hit into a retry.
+            to.write_all(&buffer[..size])?;
+        }
         Ok(mode)
     }
 
@@ -160,29 +176,37 @@ impl CacheRead {
                     Some(d) => d,
                     None => bail!("Output file without a parent directory!"),
                 };
+                let file = match self.zip.by_name(&key) {
+                    Ok(file) => file,
+                    Err(ZipError::FileNotFound) if optional => continue,
+                    Err(_) => return Err(DecompressionFailure.into()),
+                };
+
                 // Write the cache entry to a tempfile and then atomically
                 // move it to its final location so that other rustc invocations
                 // happening in parallel don't see a partially-written file.
-                match (NamedTempFile::new_in(dir), optional) {
-                    (Ok(mut tmp), _) => {
-                        match (self.get_object(&key, &mut tmp), optional) {
-                            (Ok(mode), _) => {
-                                tmp.persist(&path)?;
-                                if let Some(mode) = mode {
-                                    set_file_mode(path.as_path(), mode)?;
-                                }
-                            }
-                            (Err(e), false) => return Err(e),
-                            // skip if no object found and it's optional
-                            (Err(_), true) => continue,
+                match NamedTempFile::new_in(dir) {
+                    Ok(mut tmp) => {
+                        let mode = Self::decode_object(file, &mut tmp)?;
+                        tmp.persist(&path)?;
+                        if let Some(mode) = mode {
+                            set_file_mode(path.as_path(), mode)?;
                         }
                     }
-                    (Err(e), false) => {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+                        ) =>
+                    {
+                        // Avoid truncating an existing output when there is no room.
+                        return Err(error.into());
+                    }
+                    Err(e) => {
                         // Fall back to writing directly to the final location
                         warn!("Failed to create temp file on the same file system: {e}");
                         let mut f = std::fs::File::create(&path)?;
-                        // `optional` is false in this branch, so do not ignore errors
-                        let mode = self.get_object(&key, &mut f)?;
+                        let mode = Self::decode_object(file, &mut f)?;
                         if let Some(mode) = mode
                             && let Err(e) = set_file_mode(path.as_path(), mode)
                         {
@@ -192,8 +216,6 @@ impl CacheRead {
                             warn!("Failed to reset file mode: {e}");
                         }
                     }
-                    // skip if no object found and it's optional
-                    (Err(_), true) => continue,
                 }
             }
             Ok(())
@@ -328,11 +350,104 @@ mod tests {
         // Span multiple streaming buffers and exercise binary data.
         let data: Vec<u8> = (0..512 * 1024).map(|i| (i % 251) as u8).collect();
         let mut entry = CacheWrite::new();
-        entry.put_object("object", &mut Cursor::new(&data), None).unwrap();
+        entry
+            .put_object("object", &mut Cursor::new(&data), None)
+            .unwrap();
         let mut read = CacheRead::from(Cursor::new(entry.finish().unwrap())).unwrap();
         let mut decoded = Vec::new();
         read.get_object("object", &mut decoded).unwrap();
         assert_eq!(decoded, data);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_large_cache_restore_keeps_output_error() {
+        use std::io;
+
+        struct LimitedWriter(usize);
+
+        impl Write for LimitedWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+                }
+                let written = self.0.min(buf.len());
+                self.0 -= written;
+                Ok(written)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let data = vec![0x5a; 2 * 1024 * 1024];
+        let mut entry = CacheWrite::new();
+        entry
+            .put_object("object", &mut Cursor::new(&data), None)
+            .unwrap();
+        let mut read = CacheRead::from(Cursor::new(entry.finish().unwrap())).unwrap();
+        let mut output = LimitedWriter(512 * 1024 + 1);
+        let error = read.get_object("object", &mut output).unwrap_err();
+        assert_eq!(output.0, 0);
+        assert_eq!(
+            error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::raw_os_error),
+            Some(libc::ENOSPC)
+        );
+        assert!(error.downcast_ref::<DecompressionFailure>().is_none());
+    }
+
+    #[test]
+    fn test_invalid_cache_object_is_still_a_decompression_failure() {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "object",
+            FileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(b"not a zstd frame").unwrap();
+        let mut read = CacheRead::from(zip.finish().unwrap()).unwrap();
+        let error = read.get_object("object", &mut Vec::new()).unwrap_err();
+        assert!(error.downcast_ref::<DecompressionFailure>().is_some());
+    }
+
+    #[test]
+    fn test_optional_cache_object_only_ignores_missing_entries() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.o");
+        let corrupt = dir.path().join("corrupt.o");
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "corrupt",
+            FileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(b"not a zstd frame").unwrap();
+        let cache = CacheRead::from(zip.finish().unwrap()).unwrap();
+        let files = [
+            FileObjectSource {
+                key: "missing".into(),
+                path: missing.clone(),
+                optional: true,
+            },
+            FileObjectSource {
+                key: "corrupt".into(),
+                path: corrupt.clone(),
+                optional: true,
+            },
+        ];
+        let error = runtime
+            .block_on(cache.extract_objects(files, runtime.handle()))
+            .unwrap_err();
+        assert!(error.downcast_ref::<DecompressionFailure>().is_some());
+        assert!(!missing.exists());
+        assert!(!corrupt.exists());
     }
 
     #[cfg(unix)]
