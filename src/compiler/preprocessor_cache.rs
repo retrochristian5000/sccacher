@@ -125,12 +125,13 @@ impl PreprocessorCacheEntry {
                 let mtime: Option<Timestamp> = meta.modified().ok().map(|t| t.into());
                 let ctime = meta.ctime_or_creation().ok();
 
-                let should_cache_time = match (mtime, ctime) {
-                    (Some(mtime), Some(ctime)) => {
-                        Timestamp::from(compilation_time_start) > mtime.max(ctime)
-                    }
-                    _ => false,
-                };
+                let should_cache_time = meta.is_file()
+                    && match (mtime, ctime) {
+                        (Some(mtime), Some(ctime)) => {
+                            Timestamp::from(compilation_time_start) > mtime.max(ctime)
+                        }
+                        _ => false,
+                    };
                 Ok(IncludeEntry {
                     path: path.into_os_string(),
                     digest,
@@ -216,7 +217,10 @@ impl PreprocessorCacheEntry {
                 }
             };
 
-            if config.file_stat_matches {
+            // symlink_metadata reports the link's timestamps, but opening the
+            // header follows the link. Do not trust saved link timestamps,
+            // including those in manifests written by older versions.
+            if config.file_stat_matches && meta.is_file() {
                 match (include.mtime, include.ctime) {
                     (Some(mtime), Some(ctime)) if config.use_ctime_for_stat => {
                         let mtime_matches = meta.modified().map(Into::into).ok() == Some(mtime);
@@ -701,6 +705,61 @@ mod test {
             config,
             &mut updated
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_preprocessor_cache_stat_matches_rechecks_symlink_targets() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("generated.h");
+        let link = dir.path().join("sdk.h");
+        let old = b"#define VALUE 1\n";
+        fs::write(&target, old).unwrap();
+        symlink(&target, &link).unwrap();
+
+        let config = PreprocessorCacheModeConfig {
+            file_stat_matches: true,
+            ignore_time_macros: true,
+            ..PreprocessorCacheModeConfig::activated()
+        };
+        let mut entry = PreprocessorCacheEntry::new();
+        entry.add_result(
+            SystemTime::now() + Duration::from_secs(1),
+            "result",
+            [(Digest::reader_sync(old.as_slice()).unwrap(), link.clone())],
+        );
+
+        // Existing on-disk entries may still have the link's own timestamps.
+        let link_meta = fs::symlink_metadata(&link).unwrap();
+        let mut legacy = entry.clone();
+        let include = &mut legacy.results.get_mut("result").unwrap()[0];
+        include.mtime = Some(link_meta.modified().unwrap().into());
+        include.ctime = Some(link_meta.ctime_or_creation().unwrap());
+        let mut legacy_mtime_only = legacy.clone();
+        legacy_mtime_only.results.get_mut("result").unwrap()[0].ctime = None;
+
+        let mut entries = [entry, legacy, legacy_mtime_only];
+        let mut updated = false;
+        for entry in &mut entries {
+            assert_eq!(
+                entry.lookup_result_digest(config, &mut updated).as_deref(),
+                Some("result")
+            );
+        }
+        let replacement = dir.path().join("replacement.h");
+        fs::write(&replacement, b"#define VALUE 2\n").unwrap();
+        fs::rename(replacement, target).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&link).unwrap().modified().unwrap(),
+            link_meta.modified().unwrap()
+        );
+        for entry in &mut entries {
+            assert_eq!(entry.lookup_result_digest(config, &mut updated), None);
+        }
     }
 
     #[test]

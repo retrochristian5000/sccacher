@@ -257,8 +257,8 @@ pub struct PreprocessorCacheModeConfig {
     /// Whether to use preprocessor cache mode entirely
     pub use_preprocessor_cache_mode: bool,
     /// If false (default), only compare header files by hashing their contents.
-    /// If true, will use size + ctime + mtime to check whether a file has changed.
-    /// See other flags below for more control over this behavior.
+    /// If true, uses size and timestamps as a shortcut for regular headers.
+    /// Symlinked headers are still checked by hashing their contents.
     pub file_stat_matches: bool,
     /// If true (default), uses the ctime (file status change on UNIX,
     /// creation time on Windows) to check that a file has/hasn't changed.
