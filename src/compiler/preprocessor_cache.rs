@@ -38,11 +38,11 @@ use crate::{
 };
 
 use super::Language;
-use super::c::hash_arguments;
+use super::c::{CACHED_ENV_VARS, hash_arguments};
 
 /// The current format is 1 header byte for the version + bincode encoding
 /// of the [`PreprocessorCacheEntry`] struct.
-const FORMAT_VERSION: u8 = 1;
+const FORMAT_VERSION: u8 = 2;
 const MAX_PREPROCESSOR_CACHE_ENTRIES: usize = 100;
 const MAX_PREPROCESSOR_CACHE_FILE_INFO_ENTRIES: usize = 10000;
 
@@ -360,14 +360,9 @@ impl PreprocessorCacheEntry {
     }
 }
 
-/// Environment variables that are factored into the preprocessor cache entry cached key.
-static CACHED_ENV_VARS: LazyLock<HashSet<&'static OsStr>> = LazyLock::new(|| {
+/// Additional variables that affect preprocessing through include discovery.
+static INCLUDE_ENV_VARS: LazyLock<HashSet<&'static OsStr>> = LazyLock::new(|| {
     [
-        // SCCACHE_C_CUSTOM_CACHE_BUSTER has no particular meaning behind it,
-        // serving as a way for the user to factor custom data into the hash.
-        // One can set it to different values for different invocations
-        // to prevent cache reuse between them.
-        "SCCACHE_C_CUSTOM_CACHE_BUSTER",
         "CPATH",
         "C_INCLUDE_PATH",
         "CPLUS_INCLUDE_PATH",
@@ -419,7 +414,9 @@ pub fn preprocessor_cache_entry_hash_key(
     }
 
     for (var, val) in env_vars.iter() {
-        if CACHED_ENV_VARS.contains(var.as_os_str()) {
+        // Direct-mode hits return the stored object key without recomputing
+        // it. Include every variable that can distinguish object cache entries.
+        if CACHED_ENV_VARS.contains(var.as_os_str()) || INCLUDE_ENV_VARS.contains(var.as_os_str()) {
             var.hash(&mut HashToDigest { digest: &mut m });
             m.update(&b"="[..]);
             val.hash(&mut HashToDigest { digest: &mut m });
@@ -906,6 +903,46 @@ mod test {
             hash1_no_basedirs, hash2_no_basedirs,
             "Hashes should be different without basedirs for files in different directories"
         );
+    }
+
+    #[test]
+    fn test_preprocessor_cache_key_tracks_darwin_codegen_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fixture.c");
+        std::fs::write(&file, b"int f(void) { return 42; }\n").unwrap();
+        let arguments = [OsString::from("--target=arm64e-apple-darwin")];
+
+        let key = |env_vars: &[(OsString, OsString)]| {
+            preprocessor_cache_entry_hash_key(
+                "test_digest",
+                Language::C,
+                &arguments,
+                &[],
+                None,
+                env_vars,
+                &file,
+                false,
+                false,
+                PreprocessorCacheModeConfig::activated(),
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        for (name, before, after) in [
+            ("MACOSX_DEPLOYMENT_TARGET", "14.0", "15.2"),
+            ("DRIVERKIT_DEPLOYMENT_TARGET", "20.0", "22.0"),
+            ("XROS_DEPLOYMENT_TARGET", "1.0", "2.0"),
+            ("SDKROOT", "/sdk/first", "/sdk/second"),
+            ("CCC_OVERRIDE_OPTIONS", "", "+-arch +arm64e"),
+            ("CLANG_NO_DEFAULT_CONFIG", "", "1"),
+        ] {
+            let first = [(name.into(), before.into())];
+            let second = [(name.into(), after.into())];
+            assert_ne!(key(&[]), key(&first), "{name}: unset versus set");
+            assert_ne!(key(&first), key(&second), "{name}: changed value");
+        }
     }
 
     #[test]
