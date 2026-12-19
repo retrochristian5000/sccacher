@@ -1,6 +1,9 @@
 name: ci
 on: [ push, pull_request ]
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: ${{ matrix.component }} ${{ matrix.os }}
@@ -20,6 +23,8 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install rust
         uses: ./.github/actions/rust-toolchain
@@ -40,6 +45,8 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Verify POSIX Cargo command routing
         run: sh scripts/test-extratest.sh
 
@@ -51,6 +58,8 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check feature ${{ matrix.feature }}
         run: cargo check --locked --no-default-features --features ${{ matrix.feature }}
@@ -66,6 +75,8 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install rust
         uses: ./.github/actions/rust-toolchain
@@ -173,6 +184,8 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check
         run: npx --yes @taplo/cli fmt --check
@@ -255,6 +268,8 @@ jobs:
 
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install rust
         uses: ./.github/actions/rust-toolchain
@@ -428,6 +443,8 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install rust
         uses: ./.github/actions/rust-toolchain
@@ -513,6 +530,8 @@ jobs:
           - { os: ubuntu-22.04 }
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Prepare, build and test
         uses: vmactions/freebsd-vm@v1
         with:
@@ -568,10 +587,14 @@ jobs:
     name: release
     runs-on: ubuntu-latest
     needs: [ build, lint, test ]
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+    permissions:
+      contents: write
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check versions
         run: |
