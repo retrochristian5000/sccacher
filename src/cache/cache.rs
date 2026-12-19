@@ -850,9 +850,18 @@ mod test {
             let cache = storage_from_config(&config, runtime.handle()).unwrap();
 
             runtime.block_on(async move {
-                cache.put("test1", CacheWrite::default()).await.unwrap();
                 cache
-                    .put_preprocessor_cache_entry("test1", PreprocessorCacheEntry::default())
+                    .put(
+                        "0000000000000000000000000000000000000001",
+                        CacheWrite::default(),
+                    )
+                    .await
+                    .unwrap();
+                cache
+                    .put_preprocessor_cache_entry(
+                        "0000000000000000000000000000000000000001",
+                        PreprocessorCacheEntry::default(),
+                    )
                     .await
                     .unwrap();
             });
@@ -867,7 +876,10 @@ mod test {
             runtime.block_on(async move {
                 assert_eq!(
                     cache
-                        .put("test1", CacheWrite::default())
+                        .put(
+                            "0000000000000000000000000000000000000001",
+                            CacheWrite::default()
+                        )
                         .await
                         .unwrap_err()
                         .to_string(),
@@ -875,7 +887,10 @@ mod test {
                 );
                 assert_eq!(
                     cache
-                        .put_preprocessor_cache_entry("test1", PreprocessorCacheEntry::default())
+                        .put_preprocessor_cache_entry(
+                            "0000000000000000000000000000000000000001",
+                            PreprocessorCacheEntry::default()
+                        )
                         .await
                         .unwrap_err()
                         .to_string(),

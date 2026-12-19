@@ -351,6 +351,20 @@ pub fn exit_status(v: ExitStatusValue) -> ExitStatus {
     ExitStatus::from_raw(v)
 }
 
+/// On Unix `exit_status` takes a raw wait status, where small values mean
+/// death by signal; use this for an ordinary non-zero exit.
+#[allow(dead_code)]
+pub fn exit_code(code: i32) -> ExitStatus {
+    #[cfg(unix)]
+    {
+        ExitStatus::from_raw(code << 8)
+    }
+    #[cfg(windows)]
+    {
+        ExitStatus::from_raw(code as u32)
+    }
+}
+
 /// A struct that mocks `std::process::Child`.
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -598,6 +612,15 @@ mod test {
         program: S,
     ) -> Result<Output> {
         Ok(spawn_command(creator, program)?.wait_with_output().wait()?)
+    }
+
+    #[test]
+    fn test_exit_code_is_not_a_signal() {
+        let status = exit_code(1);
+        assert!(!status.success());
+        assert_eq!(status.code(), Some(1));
+        #[cfg(unix)]
+        assert_eq!(status.signal(), None);
     }
 
     fn spawn_on_thread<T: CommandCreatorSync + Send + 'static>(

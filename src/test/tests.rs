@@ -175,7 +175,7 @@ fn test_server_unsupported_compiler() {
     {
         let mut c = server_creator.lock().unwrap();
         // fail rust driver check
-        c.next_command_spawns(Ok(MockChild::new(exit_status(1), "hello", "error")));
+        c.next_command_spawns(Ok(MockChild::new(exit_code(1), "hello", "error")));
         // The server will check the compiler, so pretend to be an unsupported
         // compiler.
         c.next_command_spawns(Ok(MockChild::new(exit_status(0), "hello", "error")));

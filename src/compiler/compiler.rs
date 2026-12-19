@@ -2168,7 +2168,7 @@ mod test {
         next_command(
             &creator,
             Ok(MockChild::new(
-                exit_status(1),
+                exit_code(1),
                 "",
                 "gcc: error: unrecognized command-line option '-vV'; did you mean '-v'?",
             )),
@@ -2194,7 +2194,7 @@ mod test {
         next_command(
             &creator,
             Ok(MockChild::new(
-                exit_status(1),
+                exit_code(1),
                 "",
                 "clang: error: unknown argument: '-vV'",
             )),
@@ -2309,7 +2309,7 @@ mod test {
         next_command(
             &creator,
             Ok(MockChild::new(
-                exit_status(1),
+                exit_code(1),
                 "",
                 "msvc-error: unknown argument: '-vV'",
             )),
@@ -2336,7 +2336,7 @@ mod test {
         let creator = new_creator();
         let runtime = single_threaded_runtime();
         let pool = runtime.handle();
-        next_command(&creator, Ok(MockChild::new(exit_status(1), "", "no -vV")));
+        next_command(&creator, Ok(MockChild::new(exit_code(1), "", "no -vV")));
         next_command(
             &creator,
             Ok(MockChild::new(exit_status(0), "compiler_id=nvcc\n", "")),
@@ -2354,7 +2354,7 @@ mod test {
         let creator = new_creator();
         let runtime = single_threaded_runtime();
         let pool = runtime.handle();
-        next_command(&creator, Ok(MockChild::new(exit_status(1), "", "no -vV")));
+        next_command(&creator, Ok(MockChild::new(exit_code(1), "", "no -vV")));
         next_command(
             &creator,
             Ok(MockChild::new(exit_status(0), "compiler_id=nvhpc\n", "")),
@@ -2504,7 +2504,7 @@ LLVM version: 6.0",
         let creator = new_creator();
         let runtime = single_threaded_runtime();
         let pool = runtime.handle();
-        next_command(&creator, Ok(MockChild::new(exit_status(1), "", "no -vV")));
+        next_command(&creator, Ok(MockChild::new(exit_code(1), "", "no -vV")));
         next_command(
             &creator,
             Ok(MockChild::new(exit_status(0), "\ncompiler_id=diab\n", "")),
@@ -2854,7 +2854,7 @@ LLVM version: 6.0",
                 next_command(
                     &creator,
                     Ok(MockChild::new(
-                        exit_status(1),
+                        exit_code(1),
                         "",
                         "clang: error: unknown argument: '-vV'",
                     )),

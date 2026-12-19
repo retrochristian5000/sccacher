@@ -81,11 +81,18 @@ fn test_multi_level_storage_get() {
         // Write directly to level 2 (level 1 is empty)
         {
             let entry = CacheWrite::default();
-            cache2_storage.put("test_key", entry).await.unwrap();
+            cache2_storage
+                .put("0123456789abcdef0123456789abcdef01234567", entry)
+                .await
+                .unwrap();
         }
 
         // Now try to read through multi-level storage
-        match storage.get("test_key").await.unwrap() {
+        match storage
+            .get("0123456789abcdef0123456789abcdef01234567")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - found at level 2
             }
@@ -93,7 +100,11 @@ fn test_multi_level_storage_get() {
         }
 
         // Try non-existent key
-        match storage.get("nonexistent").await.unwrap() {
+        match storage
+            .get("ffffffffffffffffffffffffffffffffffffffff")
+            .await
+            .unwrap()
+        {
             Cache::Miss => {
                 // Expected
             }
@@ -153,11 +164,18 @@ fn test_multi_level_storage_backfill_on_hit() {
         // Write directly to level 2 (level 1 is empty)
         {
             let entry = CacheWrite::default();
-            cache2_storage.put("backfill_key", entry).await.unwrap();
+            cache2_storage
+                .put("bacf111000000000000000000000000000000000", entry)
+                .await
+                .unwrap();
         }
 
         // Verify level 1 doesn't have it yet
-        match cache1_storage.get("backfill_key").await.unwrap() {
+        match cache1_storage
+            .get("bacf111000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Miss => {
                 // Expected - level 1 is empty
             }
@@ -165,7 +183,11 @@ fn test_multi_level_storage_backfill_on_hit() {
         }
 
         // Now read through multi-level storage - should hit level 2 and backfill to level 1
-        match storage.get("backfill_key").await.unwrap() {
+        match storage
+            .get("bacf111000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - found at level 2
             }
@@ -176,7 +198,11 @@ fn test_multi_level_storage_backfill_on_hit() {
         sleep(Duration::from_millis(200)).await;
 
         // Now level 1 should have the data (backfilled)
-        match cache1_storage.get("backfill_key").await.unwrap() {
+        match cache1_storage
+            .get("bacf111000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - backfilled from level 2
             }
@@ -371,25 +397,41 @@ fn test_disk_plus_remote_to_remote_backfill() {
         // Scenario: Data only in S3 (L3), need to backfill all the way to local disk (L0)
         {
             let entry = CacheWrite::default();
-            remote_l3.put("global_key", entry).await.unwrap();
+            remote_l3
+                .put("9100ba1000000000000000000000000000000000", entry)
+                .await
+                .unwrap();
         }
 
         // Verify only L3 has it
         assert!(matches!(
-            disk_cache.get("global_key").await.unwrap(),
+            disk_cache
+                .get("9100ba1000000000000000000000000000000000")
+                .await
+                .unwrap(),
             Cache::Miss
         ));
         assert!(matches!(
-            remote_l1.get("global_key").await.unwrap(),
+            remote_l1
+                .get("9100ba1000000000000000000000000000000000")
+                .await
+                .unwrap(),
             Cache::Miss
         ));
         assert!(matches!(
-            remote_l2.get("global_key").await.unwrap(),
+            remote_l2
+                .get("9100ba1000000000000000000000000000000000")
+                .await
+                .unwrap(),
             Cache::Miss
         ));
 
         // Read through multi-level storage - should hit L3 and backfill everywhere
-        match storage.get("global_key").await.unwrap() {
+        match storage
+            .get("9100ba1000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - found at L3
             }
@@ -401,7 +443,11 @@ fn test_disk_plus_remote_to_remote_backfill() {
         sleep(Duration::from_millis(400)).await;
 
         // Verify local disk was backfilled (closest to CPU)
-        match disk_cache.get("global_key").await.unwrap() {
+        match disk_cache
+            .get("9100ba1000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - backfilled from L3 to disk cache
             }
@@ -409,7 +455,11 @@ fn test_disk_plus_remote_to_remote_backfill() {
         }
 
         // Verify remote L1 was backfilled
-        match remote_l1.get("global_key").await.unwrap() {
+        match remote_l1
+            .get("9100ba1000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected
             }
@@ -417,7 +467,11 @@ fn test_disk_plus_remote_to_remote_backfill() {
         }
 
         // Verify remote L2 was backfilled
-        match remote_l2.get("global_key").await.unwrap() {
+        match remote_l2
+            .get("9100ba1000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected
             }
@@ -425,7 +479,11 @@ fn test_disk_plus_remote_to_remote_backfill() {
         }
 
         // Now reading should hit at L0 (disk) - fastest
-        match storage.get("global_key").await.unwrap() {
+        match storage
+            .get("9100ba1000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - immediate local disk hit
             }
@@ -472,14 +530,21 @@ fn test_disk_plus_remotes_write_to_all() {
         // Write through multi-level should go to all levels
         {
             let entry = CacheWrite::default();
-            storage.put("write_test_key", entry).await.unwrap();
+            storage
+                .put("a11e500000000000000000000000000000000000", entry)
+                .await
+                .unwrap();
         }
 
         // Give async writes time to complete
         sleep(Duration::from_millis(200)).await;
 
         // Verify disk cache has it
-        match disk_cache.get("write_test_key").await.unwrap() {
+        match disk_cache
+            .get("a11e500000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - written to disk synchronously
             }
@@ -487,14 +552,22 @@ fn test_disk_plus_remotes_write_to_all() {
         }
 
         // Verify both remote caches have it
-        match remote_l1.get("write_test_key").await.unwrap() {
+        match remote_l1
+            .get("a11e500000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - written to L1 asynchronously
             }
             _ => panic!("Remote L1 should have data after put"),
         }
 
-        match remote_l2.get("write_test_key").await.unwrap() {
+        match remote_l2
+            .get("a11e500000000000000000000000000000000000")
+            .await
+            .unwrap()
+        {
             Cache::Hit(_) => {
                 // Expected - written to L2 asynchronously
             }
