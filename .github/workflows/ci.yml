@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-14 ]
+        os: [ ubuntu-latest, macos-15 ]
     steps:
       - name: Clone repository
         uses: actions/checkout@v7
@@ -132,6 +132,10 @@ jobs:
 
       - name: Check compiler probe signal propagation
         run: cargo test --locked --no-default-features --lib test_probe_signal_
+
+      - name: Check macOS compiler bypass and exit status
+        if: runner.os == 'macOS'
+        run: cargo test --locked --no-default-features --test bypass
 
       - name: Check native signal disposition and Darwin SDK ABI
         run: cargo test --locked --no-default-features --lib test_sigaction_
@@ -205,8 +209,8 @@ jobs:
             # Oldest supported version, keep in sync with README.md
             rustc: "1.91.0"
             extra_desc: cuda12.8
-          # # M1 CPU
-          - os: macos-14
+          # Apple Silicon
+          - os: macos-15
           - os: macos-15-intel
           - os: windows-2022
             cuda: "12.8"
@@ -401,7 +405,7 @@ jobs:
           - os: ubuntu-22.04
             target: i686-unknown-linux-musl
             container: '{"image": "messense/rust-musl-cross:i686-musl"}'
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             macosx_deployment_target: 11.0
           - os: macos-15-intel
