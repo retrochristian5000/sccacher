@@ -435,6 +435,8 @@ pub struct ProcessOutput {
 impl ProcessOutput {
     #[cfg(unix)]
     pub fn try_from(o: process::Output) -> Result<Self> {
+        use std::os::unix::process::ExitStatusExt;
+
         let code = match (o.status.code(), o.status.signal()) {
             (Some(c), _) => c,
             (None, Some(s)) => bail!("Process status {} terminated with signal {}", o.status, s),
@@ -455,25 +457,13 @@ impl ProcessOutput {
         }
     }
 }
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
-#[cfg(windows)]
-use std::os::windows::process::ExitStatusExt;
-#[cfg(unix)]
-fn exit_status(code: i32) -> process::ExitStatus {
-    process::ExitStatus::from_raw(code)
-}
-#[cfg(windows)]
-fn exit_status(code: i32) -> process::ExitStatus {
-    // TODO: this is probably a subideal conversion - it's not clear how Unix exit codes map to
-    // Windows exit codes (other than 0 being a success)
-    process::ExitStatus::from_raw(code as u32)
-}
 impl From<ProcessOutput> for process::Output {
     fn from(o: ProcessOutput) -> Self {
-        // TODO: handle signals, i.e. None code
+        // A worker sends a Unix exit code, not a raw wait status or signal.
+        // Invalid codes must not wrap to a successful exit on Unix.
+        let code = u8::try_from(o.code).map_or(1, i32::from);
         process::Output {
-            status: exit_status(o.code),
+            status: crate::mock_command::exit_code(code),
             stdout: o.stdout,
             stderr: o.stderr,
         }

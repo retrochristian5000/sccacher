@@ -23,7 +23,7 @@ use crate::compiler::{
     Language, cicc, gcc, get_compiler_info, write_temp_file,
 };
 use crate::mock_command::{
-    CommandChild, CommandCreator, CommandCreatorSync, ExitStatusValue, RunCommand, exit_status,
+    CommandChild, CommandCreator, CommandCreatorSync, RunCommand, exit_code,
 };
 use crate::util::{OsStrExt, resolve_compiler_avoiding_wrapper, run_input_output};
 use crate::{counted_array, dist, protocol, server};
@@ -1345,10 +1345,13 @@ where
 
 fn aggregate_output(lhs: process::Output, rhs: process::Output) -> process::Output {
     process::Output {
-        status: exit_status(
-            std::cmp::max(status_to_code(lhs.status), status_to_code(rhs.status))
-                as ExitStatusValue,
-        ),
+        // Keep the original wait status (including a real signal) rather
+        // than decoding and re-encoding it as an ordinary exit.
+        status: if status_rank(lhs.status) >= status_rank(rhs.status) {
+            lhs.status
+        } else {
+            rhs.status
+        },
         stdout: [lhs.stdout, rhs.stdout].concat(),
         stderr: [lhs.stderr, rhs.stderr].concat(),
     }
@@ -1358,7 +1361,7 @@ fn error_to_output(err: Error) -> process::Output {
     match err.downcast::<ProcessError>() {
         Ok(ProcessError(out)) => out,
         Err(err) => process::Output {
-            status: exit_status(1 as ExitStatusValue),
+            status: exit_code(1),
             stdout: vec![],
             stderr: err.to_string().into_bytes(),
         },
@@ -1368,12 +1371,12 @@ fn error_to_output(err: Error) -> process::Output {
 fn compile_result_to_output(exe: &Path, res: protocol::CompileFinished) -> process::Output {
     if let Some(signal) = res.signal {
         return process::Output {
-            status: exit_status(signal as ExitStatusValue),
+            status: signal_status(signal),
             stdout: res.stdout,
             stderr: [
                 format!(
-                    "{} terminated (signal: {})",
-                    exe.file_stem().unwrap().to_string_lossy(),
+                    "{} terminated (signal: {})\n",
+                    exe.file_stem().unwrap_or(exe.as_os_str()).to_string_lossy(),
                     signal
                 )
                 .as_bytes(),
@@ -1383,28 +1386,33 @@ fn compile_result_to_output(exe: &Path, res: protocol::CompileFinished) -> proce
         };
     }
     process::Output {
-        status: exit_status(res.retcode.unwrap_or(0) as ExitStatusValue),
+        status: exit_code(res.retcode.unwrap_or(1)),
         stdout: res.stdout,
         stderr: res.stderr,
     }
 }
 
 #[cfg(unix)]
-fn status_to_code(res: process::ExitStatus) -> ExitStatusValue {
-    if res.success() {
-        0 as ExitStatusValue
+fn signal_status(signal: i32) -> process::ExitStatus {
+    let status = process::ExitStatus::from_raw(signal);
+    if status.signal() == Some(signal) {
+        status
     } else {
-        res.signal().or(res.code()).unwrap_or(1) as ExitStatusValue
+        exit_code(1)
     }
 }
 
 #[cfg(windows)]
-fn status_to_code(res: process::ExitStatus) -> ExitStatusValue {
-    if res.success() {
-        0 as ExitStatusValue
-    } else {
-        res.code().unwrap_or(1) as ExitStatusValue
+fn signal_status(_signal: i32) -> process::ExitStatus {
+    exit_code(1)
+}
+
+fn status_rank(status: process::ExitStatus) -> (u32, bool) {
+    #[cfg(unix)]
+    if let Some(signal) = status.signal() {
+        return (128 + signal as u32, true);
     }
+    (status.code().unwrap_or(1) as u32, false)
 }
 
 counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
@@ -1502,6 +1510,73 @@ mod test {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+
+    #[test]
+    fn test_nvcc_status_preserves_child_exit_code() {
+        let output = compile_result_to_output(
+            Path::new("cicc"),
+            protocol::CompileFinished {
+                retcode: Some(11),
+                stdout: b"compiler stdout".to_vec(),
+                stderr: b"compiler stderr".to_vec(),
+                ..Default::default()
+            },
+        );
+        let prior = compile_result_to_output(
+            Path::new("cicc"),
+            protocol::CompileFinished {
+                retcode: Some(0),
+                stdout: b"earlier stdout".to_vec(),
+                ..Default::default()
+            },
+        );
+        let output = aggregate_output(prior, output);
+        assert_eq!(output.status.code(), Some(11));
+        assert_eq!(output.stdout, b"earlier stdoutcompiler stdout");
+        assert_eq!(output.stderr, b"compiler stderr");
+
+        let error = error_to_output(anyhow!("missing tool"));
+        assert_eq!(error.status.code(), Some(1));
+        let missing = compile_result_to_output(Path::new("cicc"), Default::default());
+        assert_eq!(missing.status.code(), Some(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_nvcc_status_preserves_child_signal() {
+        let output = compile_result_to_output(
+            Path::new("cicc"),
+            protocol::CompileFinished {
+                signal: Some(libc::SIGBUS),
+                stderr: b"compiler stderr".to_vec(),
+                ..Default::default()
+            },
+        );
+        let prior = compile_result_to_output(
+            Path::new("cicc"),
+            protocol::CompileFinished {
+                retcode: Some(128 + libc::SIGBUS),
+                ..Default::default()
+            },
+        );
+        let output = aggregate_output(prior, output);
+        assert_eq!(output.status.signal(), Some(libc::SIGBUS));
+        assert_eq!(output.status.code(), None);
+        assert!(output.stderr.ends_with(b"\ncompiler stderr"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_nvcc_status_does_not_turn_a_signal_into_a_windows_exit_code() {
+        let output = compile_result_to_output(
+            Path::new("cicc"),
+            protocol::CompileFinished {
+                signal: Some(11),
+                ..Default::default()
+            },
+        );
+        assert_eq!(output.status.code(), Some(1));
+    }
 
     fn parse_arguments_gcc(arguments: Vec<String>) -> CompilerArguments<ParsedArguments> {
         let arguments = arguments.iter().map(OsString::from).collect::<Vec<_>>();

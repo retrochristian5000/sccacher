@@ -133,6 +133,11 @@ jobs:
       - name: Check compiler probe signal propagation
         run: cargo test --locked --no-default-features --lib test_probe_signal_
 
+      - name: Check distributed and NVCC compiler exit status
+        run: |
+          cargo test --locked --no-default-features --lib test_worker_exit_code_is_not_a_local_signal
+          cargo test --locked --no-default-features --lib test_nvcc_status_
+
       - name: Check macOS compiler bypass and exit status
         if: runner.os == 'macOS'
         run: cargo test --locked --no-default-features --test bypass
