@@ -1194,6 +1194,12 @@ mod client {
                         server_id.addr()
                     );
                     let url = urls::scheduler_server_certificate(&scheduler_url, server_id);
+                    if url.scheme() != "https" {
+                        anyhow::bail!(
+                            "Refusing to fetch scheduler server certificate over non-HTTPS URL: {}",
+                            url
+                        );
+                    }
                     let req = client.lock().unwrap().get(url);
                     let res: ServerCertificateHttpResponse = bincode_req_fut(req)
                         .await
