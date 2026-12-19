@@ -105,6 +105,9 @@ jobs:
           cargo test --locked --no-default-features --lib test_warning_
           cargo test --locked --no-default-features --lib test_forwarded_warning_options_bypass_cache
 
+      - name: Check Clang architecture-scoped argument bypass
+        run: cargo test --locked --no-default-features --lib test_parse_arguments_arch_scoped
+
       - name: Check full-width duration statistics
         run: |
           cargo test --locked --no-default-features --lib test_average_duration_full_width

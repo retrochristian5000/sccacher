@@ -208,6 +208,9 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     take_arg!("-MJ", OsString, CanBeSeparated, TooHard),
     take_arg!("-MQ", OsString, CanBeSeparated, DepTarget),
     take_arg!("-MT", OsString, CanBeSeparated, DepTarget),
+    // This selector consumes the next driver option. Regrouping options can
+    // move that operand or make an unrelated flag architecture-specific.
+    take_arg!("-Xarch_", OsString, Concatenated, TooHard),
     take_arg!("-Xclang", OsString, Separated, XClang),
     take_arg!("-add-plugin", OsString, Separated, PassThrough),
     take_arg!("-debug-info-kind", OsString, Concatenated(b'='), PassThrough),
@@ -1590,6 +1593,24 @@ mod test {
                 "{extra:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_arguments_arch_scoped() {
+        for (selector, flag) in [
+            ("-Xarch_arm64e", "-I/sdk/arm64e"),
+            ("-Xarch_arm64", "-UFLAG"),
+            ("-Xarch_x86_64", "-Wno-unused"),
+            ("-Xarch_host", "-O2"),
+        ] {
+            assert_eq!(
+                parse_arguments_(stringvec!["-c", "foo.c", "-o", "foo.o", selector, flag]),
+                CompilerArguments::CannotCache("-Xarch_", None),
+                "{selector} {flag}",
+            );
+        }
+        let ordinary = parses!("-c", "foo.c", "-o", "foo.o", "-arch", "arm64e");
+        assert_eq!(ordinary.arch_args, ovec!["-arch", "arm64e"]);
     }
 
     #[test]
