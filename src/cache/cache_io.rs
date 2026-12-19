@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
-use zip::{read::ZipFile, write::FileOptions};
+use zip::{read::ZipFile, write::SimpleFileOptions};
 
 /// Cache object sourced by a file.
 #[derive(Clone)]
@@ -109,7 +109,10 @@ impl CacheRead {
         Self::decode_object(file, to)
     }
 
-    fn decode_object(file: ZipFile<'_>, to: &mut impl Write) -> Result<Option<u32>> {
+    fn decode_object(
+        file: ZipFile<'_, Box<dyn ReadSeek>>,
+        to: &mut impl Write,
+    ) -> Result<Option<u32>> {
         if file.compression() != CompressionMethod::Stored {
             bail!(DecompressionFailure);
         }
@@ -293,7 +296,7 @@ impl CacheWrite {
     {
         // We're going to declare the compression method as "stored",
         // but we're actually going to store zstd-compressed blobs.
-        let opts = FileOptions::default().compression_method(CompressionMethod::Stored);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let opts = if let Some(mode) = mode {
             opts.unix_permissions(mode)
         } else {
@@ -329,7 +332,7 @@ impl CacheWrite {
 
     /// Finish writing data to the cache entry writer, and return the data.
     pub fn finish(self) -> Result<Vec<u8>> {
-        let CacheWrite { mut zip } = self;
+        let CacheWrite { zip } = self;
         let cur = zip.finish().context("Failed to finish cache entry zip")?;
         Ok(cur.into_inner())
     }
@@ -357,6 +360,22 @@ mod tests {
         let mut decoded = Vec::new();
         read.get_object("object", &mut decoded).unwrap();
         assert_eq!(decoded, data);
+    }
+
+    // Written by zip 0.6.6, which produced every cache entry before the
+    // zip 9 upgrade; existing local and remote caches must stay readable.
+    #[test]
+    fn test_reads_cache_entry_from_zip_0_6() {
+        let bytes = include_bytes!("../../tests/fixtures/zip-0.6-cache-entry.zip");
+        let mut read = CacheRead::from(Cursor::new(&bytes[..])).unwrap();
+        let mut object = Vec::new();
+        let mode = read.get_object("obj", &mut object).unwrap();
+        assert_eq!(object, b"object bytes from zip 0.6");
+        #[cfg(unix)]
+        assert_eq!(mode.map(|mode| mode & 0o777), Some(0o755));
+        let _ = mode;
+        assert_eq!(read.get_stdout(), b"compiler stdout");
+        assert!(read.get_stderr().is_empty());
     }
 
     #[cfg(unix)]
@@ -404,7 +423,7 @@ mod tests {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file(
             "object",
-            FileOptions::default().compression_method(CompressionMethod::Stored),
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
         )
         .unwrap();
         zip.write_all(b"not a zstd frame").unwrap();
@@ -425,7 +444,7 @@ mod tests {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file(
             "corrupt",
-            FileOptions::default().compression_method(CompressionMethod::Stored),
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
         )
         .unwrap();
         zip.write_all(b"not a zstd frame").unwrap();

@@ -121,15 +121,7 @@ fn create_jwt_server_token(
     jwt::encode(header, &ServerJwt { exp: 0, server_id }, &key).map_err(Into::into)
 }
 fn dangerous_insecure_extract_jwt_server_token(server_token: &str) -> Result<ServerId> {
-    let validation = {
-        let mut validation = jwt::Validation::default();
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        validation.insecure_disable_signature_validation();
-        validation
-    };
-    let dummy_key = jwt::DecodingKey::from_secret(b"secret");
-    jwt::decode::<ServerJwt>(server_token, &dummy_key, &validation)
+    jwt::dangerous::insecure_decode::<ServerJwt>(server_token)
         .map(|res| res.claims.server_id)
         .map_err(Into::into)
 }
@@ -897,6 +889,29 @@ mod scheduler_tests {
         assert_eq!(wrapping.next_job_id(), JobId(u64::MAX - 1));
         assert_eq!(wrapping.next_job_id(), JobId(u64::MAX));
         assert_eq!(wrapping.next_job_id(), JobId(0));
+    }
+
+    #[test]
+    fn server_token_id_roundtrip() {
+        let server_id = ServerId::new("127.0.0.1:10501".parse().unwrap());
+        let header = jwt::Header::new(jwt::Algorithm::HS256);
+        let token = create_jwt_server_token(server_id, &header, b"server secret").unwrap();
+        assert_eq!(
+            dangerous_insecure_extract_jwt_server_token(&token).unwrap(),
+            server_id
+        );
+        let mut validation = jwt::Validation::new(jwt::Algorithm::HS256);
+        validation.leeway = 0;
+        validation.validate_exp = false;
+        validation.set_required_spec_claims(&["exp"]);
+        assert_eq!(
+            check_jwt_server_token(&token, b"server secret", &validation),
+            Some(server_id)
+        );
+        assert_eq!(
+            check_jwt_server_token(&token, b"other secret", &validation),
+            None
+        );
     }
 
     struct TestJobAuthorizer;

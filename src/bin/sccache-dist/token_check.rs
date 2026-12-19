@@ -190,6 +190,18 @@ impl ValidJWTCheck {
                 .get(&kid)
                 .context("kid not found in jwks")?,
         );
+        // The JWKS only yields RSA keys; never let the token pick another family.
+        if !matches!(
+            header.alg,
+            jwt::Algorithm::RS256
+                | jwt::Algorithm::RS384
+                | jwt::Algorithm::RS512
+                | jwt::Algorithm::PS256
+                | jwt::Algorithm::PS384
+                | jwt::Algorithm::PS512
+        ) {
+            bail!("Unsupported JWT algorithm: {:?}", header.alg);
+        }
         let mut validation = jwt::Validation::new(header.alg);
         validation.set_audience(&[&self.audience]);
         validation.set_issuer(&[&self.issuer]);
@@ -199,5 +211,30 @@ impl ValidJWTCheck {
         let _tokendata = jwt::decode::<Claims>(token, &pkcs1, &validation)
             .context("Unable to validate and decode jwt")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn jwks_check_rejects_non_rsa_algorithms() {
+        let der = b"public key bytes".to_vec();
+        let check = ValidJWTCheck {
+            audience: "aud".to_owned(),
+            issuer: "iss".to_owned(),
+            kid_to_pkcs1: HashMap::from([("kid".to_owned(), der.clone())]),
+        };
+        // HMAC keyed with the RSA key's own bytes: the classic confusion attempt.
+        let mut header = jwt::Header::new(jwt::Algorithm::HS256);
+        header.kid = Some("kid".to_owned());
+        let claims = serde_json::json!({"aud": "aud", "iss": "iss", "exp": u64::MAX / 2});
+        let token = jwt::encode(&header, &claims, &jwt::EncodingKey::from_secret(&der)).unwrap();
+        let error = check.check_jwt_validity(&token).unwrap_err();
+        assert!(
+            error.to_string().contains("Unsupported JWT algorithm"),
+            "{error}"
+        );
     }
 }
