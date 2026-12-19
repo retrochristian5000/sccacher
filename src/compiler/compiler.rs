@@ -620,14 +620,10 @@ where
             (res, duration)
         };
 
-        // Check the result of the cache lookup.
-        let outputs = compilation
-            .outputs()
-            .map(|output| FileObjectSource {
-                path: cwd.join(output.path),
-                ..output
-            })
-            .collect::<Vec<_>>();
+        let absolute_output = |output: FileObjectSource| FileObjectSource {
+            path: cwd.join(&output.path),
+            ..output
+        };
 
         let lookup = match cache_status.await {
             (Ok(Ok(Cache::Hit(mut entry))), duration) => {
@@ -642,29 +638,18 @@ where
                     stderr: entry.get_stderr(),
                 };
 
-                let filtered_outputs = if compilation.is_locally_preprocessed() {
-                    // In this mode, cache entries are exclusively distinguished by their preprocessed
-                    // source contents. But two files may differ in their names and / or the names of
-                    // included files while still producing the same preprocessed output, so they get the
-                    // same cache entry. That entry will have wrong (file names) dependency informaton in
-                    // the dependency file except for the compilation unit that originally produced it.
-                    // Since we did local preprocessing, that should already have produced the dependency
-                    // file - just leave that one alone and don't overwrite it from the cache.
-                    outputs
-                        .iter()
-                        .filter(|fobj_source| fobj_source.key != "d") // key "d" means dependency file
-                        .cloned()
-                        .collect()
-                } else {
-                    // In this mode, no local preprocessing was done, so the dependency file (if any)
-                    // has not been created. But in this mode, the cache key also includes a lot of
-                    // information about filenames (and less relevant here, file hashes), so it *is* safe
-                    // to restore the dependency file from the cache.
-                    outputs.clone()
-                };
+                // Local preprocessing has already produced the current dependency
+                // file, which can differ from the cached one even when the
+                // preprocessed source is identical.
+                let restore_depfile = !compilation.is_locally_preprocessed();
+                let outputs = compilation
+                    .outputs()
+                    .filter(|output| restore_depfile || output.key != "d")
+                    .map(absolute_output)
+                    .collect::<Vec<_>>();
 
                 let hit = CompileResult::CacheHit(duration);
-                match entry.extract_objects(filtered_outputs, &pool).await {
+                match entry.extract_objects(outputs, &pool).await {
                     Ok(()) => Ok(CacheLookupResult::Success(hit, output)),
                     Err(e) => {
                         if e.downcast_ref::<DecompressionFailure>().is_some() {
@@ -750,6 +735,13 @@ where
                         .await;
                 }
 
+                // Keep the complete list for cache writes, including after a
+                // hit that could not be restored. Uncached builds do not need it.
+                let outputs = if miss_type == MissType::ForcedNoCache {
+                    Vec::new()
+                } else {
+                    compilation.outputs().map(absolute_output).collect()
+                };
                 let (cacheable, dist_type, compiler_result) = dist_or_local_compile(
                     service,
                     dist_client,
@@ -3031,11 +3023,18 @@ LLVM version: 6.0",
         .wait()
         .unwrap()
         .0;
-        // The preprocessor invocation.
-        next_command(
-            &creator,
-            Ok(MockChild::new(exit_status(0), "preprocessor output", "")),
-        );
+        const PREPROCESSED: &str = "# 1 \"header.h\" 1\npreprocessor output\n";
+        const FIRST_DEPFILE: &[u8] = b"foo.o: foo.c header.h\n";
+        const LOCAL_DEPFILE: &[u8] = b"foo.o: foo.c ./header.h\n";
+        let header = f.tempdir.path().join("header.h");
+        fs::write(&header, b"").unwrap();
+        filetime::set_file_mtime(&header, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        let depfile = f.tempdir.path().join("foo.d");
+        let d = depfile.clone();
+        next_command_calls(&creator, move |_| {
+            fs::write(&d, FIRST_DEPFILE)?;
+            Ok(MockChild::new(exit_status(0), PREPROCESSED, ""))
+        });
         // The compiler invocation.
         const COMPILER_STDOUT: &[u8] = b"compiler stdout";
         const COMPILER_STDERR: &[u8] = b"compiler stderr";
@@ -3052,7 +3051,7 @@ LLVM version: 6.0",
             ))
         });
         let cwd = f.tempdir.path();
-        let arguments = ovec!["-c", "foo.c", "-o", "foo.o"];
+        let arguments = ovec!["-c", "foo.c", "-o", "foo.o", "-MD", "-MF", "foo.d"];
         let mut hasher = match c.parse_arguments(&arguments, ".".as_ref(), &[]) {
             CompilerArguments::Ok(h) => h,
             o => panic!("Bad result from parse_arguments: {:?}", o),
@@ -3088,11 +3087,14 @@ LLVM version: 6.0",
         assert_eq!(COMPILER_STDERR, res.stderr.as_slice());
         // Now compile again, which should be a cache hit.
         fs::remove_file(&obj).unwrap();
-        // The preprocessor invocation.
-        next_command(
-            &creator,
-            Ok(MockChild::new(exit_status(0), "preprocessor output", "")),
-        );
+        fs::remove_file(&depfile).unwrap();
+        if !preprocessor_cache_mode {
+            let d = depfile.clone();
+            next_command_calls(&creator, move |_| {
+                fs::write(&d, LOCAL_DEPFILE)?;
+                Ok(MockChild::new(exit_status(0), PREPROCESSED, ""))
+            });
+        }
         // There should be no actual compiler invocation.
         let (cached, res) = runtime
             .block_on(async {
@@ -3114,6 +3116,12 @@ LLVM version: 6.0",
         // Ensure that the object file was created.
         assert!(fs::metadata(&obj).map(|m| m.len() > 0).unwrap());
         assert_eq!(CompileResult::CacheHit(Duration::new(0, 0)), cached);
+        let expected_depfile = if preprocessor_cache_mode {
+            FIRST_DEPFILE
+        } else {
+            LOCAL_DEPFILE
+        };
+        assert_eq!(fs::read(&depfile).unwrap(), expected_depfile);
         assert_eq!(exit_status(0), res.status);
         assert_eq!(COMPILER_STDOUT, res.stdout.as_slice());
         assert_eq!(COMPILER_STDERR, res.stderr.as_slice());
@@ -3252,9 +3260,23 @@ LLVM version: 6.0",
 
     #[test_case(true ; "with preprocessor cache")]
     #[test_case(false ; "without preprocessor cache")]
-    /// Test that a cache read that results in an error is treated as a cache
-    /// miss.
+    /// Test that a cache read or restore error is treated as a cache miss.
     fn test_compiler_get_cached_or_compile_cache_error(preprocessor_cache_mode: bool) {
+        check_compile_after_cache_error(preprocessor_cache_mode, Err(anyhow!("Some Error")));
+    }
+
+    #[test_case(true ; "with preprocessor cache")]
+    #[test_case(false ; "without preprocessor cache")]
+    fn test_compiler_get_cached_or_compile_missing_object(preprocessor_cache_mode: bool) {
+        // This is a readable archive, but restoring it fails because it has
+        // no required object. The fallback must rebuild and cache the output.
+        let mut entry = CacheWrite::new();
+        entry.put_stdout(b"stale stdout").unwrap();
+        let entry = CacheRead::from(Cursor::new(entry.finish().unwrap())).unwrap();
+        check_compile_after_cache_error(preprocessor_cache_mode, Ok(Cache::Hit(entry)));
+    }
+
+    fn check_compile_after_cache_error(preprocessor_cache_mode: bool, cache: Result<Cache>) {
         drop(env_logger::try_init());
         let creator = new_creator();
         let f = TestFixture::new();
@@ -3311,8 +3333,7 @@ LLVM version: 6.0",
             CompilerArguments::Ok(h) => h,
             o => panic!("Bad result from parse_arguments: {:?}", o),
         };
-        // The cache will return an error.
-        storage.next_get(Err(anyhow!("Some Error")));
+        storage.next_get(cache);
         let (cached, res) = runtime
             .block_on(hasher.get_cached_or_compile(
                 &service,
@@ -3327,11 +3348,11 @@ LLVM version: 6.0",
             ))
             .unwrap();
         // Ensure that the object file was created.
-        assert!(fs::metadata(&obj).map(|m| m.len() > 0).unwrap());
+        assert_eq!(fs::read(&obj).unwrap(), b"file contents");
         match cached {
             CompileResult::CacheMiss(MissType::CacheReadError, DistType::NoDist, _, f) => {
                 // wait on cache write future so we don't race with it!
-                let _ = f.wait();
+                f.wait().unwrap();
             }
             _ => panic!("Unexpected compile result: {:?}", cached),
         }
