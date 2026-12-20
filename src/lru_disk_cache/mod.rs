@@ -13,6 +13,7 @@ use std::io;
 use std::io::prelude::*;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(unix))]
 use filetime::{FileTime, set_file_times};
 pub use lru_cache::{LruCache, Meter};
 use tempfile::NamedTempFile;
@@ -383,9 +384,23 @@ impl LruDiskCache {
             .get(rel_path)
             .ok_or(Error::FileNotInCache)
             .and_then(|_| {
-                let t = FileTime::now();
-                set_file_times(&path, t, t)?;
-                File::open(path).map_err(Into::into)
+                #[cfg(not(unix))]
+                {
+                    let t = FileTime::now();
+                    set_file_times(&path, t, t)?;
+                    File::open(path).map_err(Into::into)
+                }
+                #[cfg(unix)]
+                {
+                    let file = File::open(&path)?;
+                    // Only mtime persists eviction order. A denied timestamp
+                    // update (for example, an immutable entry on macOS) must
+                    // not discard a readable hit.
+                    if let Err(error) = file.file().set_modified(std::time::SystemTime::now()) {
+                        debug!("Could not update cache entry recency for {path:?}: {error}");
+                    }
+                    Ok(file)
+                }
             })
     }
 
@@ -603,6 +618,45 @@ mod tests {
             assert!(!c.contains_key("file3"));
             assert!(c.contains_key("file1"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_disk_cache_recency_preserves_access_time() {
+        let f = TestFixture::new();
+        let path = f.create_file("file1", 10);
+        set_mtime_back(&path, 30);
+        let before = fs::metadata(&path).unwrap();
+        let mut c = LruDiskCache::new(f.tmp(), 25).unwrap();
+
+        let file = c.get_file("file1").unwrap();
+        let after = file.metadata().unwrap();
+        assert!(after.modified().unwrap() > before.modified().unwrap());
+        assert_eq!(after.accessed().unwrap(), before.accessed().unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_disk_cache_recency_reads_immutable_entry() {
+        let f = TestFixture::new();
+        let mut c = LruDiskCache::new(f.tmp(), 25).unwrap();
+        c.insert_bytes("file1", b"cached").unwrap();
+        let path = f.tmp().join("file1");
+        let chflags = |flags| {
+            std::process::Command::new("/bin/chflags")
+                .arg(flags)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(chflags("uchg"));
+        let old_time = FileTime::now();
+        let path_touch = set_file_times(&path, old_time, old_time);
+        let contents = c.get_file("file1").map(|mut file| read_all(&mut file));
+        assert!(chflags("nouchg"));
+        assert!(path_touch.is_err());
+        assert_eq!(contents.unwrap().unwrap(), b"cached");
     }
 
     #[test]

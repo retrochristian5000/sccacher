@@ -137,6 +137,9 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo test --locked --no-default-features --lib test_macos_host_resource_
 
+      - name: Check local disk cache recency
+        run: cargo test --locked --no-default-features --lib test_disk_cache_recency_
+
       - name: Check macOS Objective-C++ cache volume diagnostics
         if: runner.os == 'macOS'
         run: cargo test --locked --no-default-features --lib test_macos_cache_volume_
