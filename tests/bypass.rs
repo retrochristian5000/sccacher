@@ -75,6 +75,21 @@ fn bypass_preserves_compiler_signal() {
 }
 
 #[test]
+fn bypass_names_a_missing_compiler() {
+    let output = Command::new(env!("CARGO_BIN_EXE_sccache"))
+        .args(["/nonexistent/whp-test-cc", "-c", "a.c"])
+        .env("SCCACHE_BYPASS", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("cannot find compiler /nonexistent/whp-test-cc"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn bypass_waits_for_compiler_when_parent_ignores_sigchld() {
     use std::os::unix::process::CommandExt;
 

@@ -1384,9 +1384,10 @@ impl Config {
         // basedirs_raw is Vec<PathBuf>
         let mut basedirs = Vec::with_capacity(basedirs_raw.len());
         for d in basedirs_raw {
+            let shown = d.clone();
             let p = Utf8TypedPathBuf::from(d);
             if !p.is_absolute() {
-                bail!("Basedir path must be absolute: {:?}", p);
+                bail!("Basedir path must be absolute: {shown}");
             }
             // Normalize basedir:
             // remove double separators, cur_dirs, parent_dirs, trailing slashes
@@ -1891,6 +1892,28 @@ fn config_overrides() {
             basedirs: vec![],
             client_side_mode: false,
         }
+    );
+}
+
+#[test]
+fn config_relative_basedir_error_shows_the_path() {
+    let file_conf = FileConfig {
+        cache: Default::default(),
+        dist: Default::default(),
+        server_startup_timeout_ms: None,
+        basedirs: vec!["relative/dir".to_string()],
+        client_side_mode: false,
+    };
+    let env = EnvConfig {
+        cache: Default::default(),
+        basedirs: None,
+        dist_cache_dir: None,
+        client_side_mode: None,
+    };
+    let err = Config::from_env_and_file_configs(env, file_conf).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Basedir path must be absolute: relative/dir"
     );
 }
 

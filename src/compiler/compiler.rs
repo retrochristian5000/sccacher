@@ -2051,7 +2051,18 @@ compiler_version=__VERSION__
     debug!("compiler status: {}", output.status);
     debug!("compiler stderr:\n{}", stderr);
 
-    bail!(stderr.into_owned())
+    // A probe that fails without printing anything would otherwise report an
+    // empty reason; name the compiler and how its identification probe ended.
+    let mut reason = format!(
+        "{} was not identified as a supported compiler (identification probe {})",
+        AsRef::<Path>::as_ref(&executable).display(),
+        output.status
+    );
+    if !stderr.trim().is_empty() {
+        reason.push_str(": ");
+        reason.push_str(stderr.trim_end());
+    }
+    bail!(reason)
 }
 
 /// If `executable` is a known compiler, return a `Box<Compiler>` containing information about it.
@@ -2532,6 +2543,34 @@ LLVM version: 6.0",
             .wait()
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_detect_compiler_failure_names_compiler_and_status() {
+        let f = TestFixture::new();
+        let creator = new_creator();
+        let runtime = single_threaded_runtime();
+        let pool = runtime.handle();
+        // The C identification probe fails without printing anything.
+        next_command(&creator, Ok(MockChild::new(exit_code(3), "", "")));
+        let err = detect_c_compiler(
+            creator,
+            "/foo/bar",
+            &[],
+            f.tempdir.path(),
+            vec![],
+            pool.clone(),
+        )
+        .wait()
+        .err()
+        .expect("detection should fail")
+        .to_string();
+        assert!(err.contains("/foo/bar"), "{err}");
+        assert!(
+            err.contains("not identified as a supported compiler"),
+            "{err}"
+        );
+        assert!(err.contains(&exit_code(3).to_string()), "{err}");
     }
 
     #[cfg(unix)]

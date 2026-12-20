@@ -56,18 +56,26 @@ pub const DEFAULT_PORT: u16 = 4226;
 const SERVER_STARTUP_TIMEOUT: Duration = Duration::from_millis(10000);
 
 /// Get the port on which the server should listen.
-fn get_addr() -> crate::net::SocketAddr {
+fn get_addr() -> Result<crate::net::SocketAddr> {
     #[cfg(unix)]
     if let Ok(addr) = env::var("SCCACHE_SERVER_UDS")
         && let Ok(uds) = crate::net::SocketAddr::parse_uds(&addr)
     {
-        return uds;
+        return Ok(uds);
     }
-    let port = env::var("SCCACHE_SERVER_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
-    crate::net::SocketAddr::with_port(port)
+    // An unusable value must not silently select the default port, which may
+    // belong to another sccache server.
+    let port = match env::var_os("SCCACHE_SERVER_PORT") {
+        None => DEFAULT_PORT,
+        Some(value) => match value.to_str().and_then(|s| s.parse::<u16>().ok()) {
+            Some(port) if port != 0 => port,
+            _ => bail!(
+                "SCCACHE_SERVER_PORT must be a port number from 1 to 65535: {:?}",
+                value
+            ),
+        },
+    };
+    Ok(crate::net::SocketAddr::with_port(port))
 }
 
 /// Check if ignoring all response errors
@@ -631,7 +639,7 @@ where
         }
         CompileResponse::UnsupportedCompiler(s) => {
             debug!("Server sent UnsupportedCompiler: {:?}", s);
-            bail!("Compiler not supported: {:?}", s);
+            bail!("Compiler not supported: {}", s.to_string_lossy());
         }
         CompileResponse::UnhandledCompile => {
             debug!("Server sent UnhandledCompile");
@@ -711,7 +719,8 @@ where
     T: CommandCreatorSync,
 {
     trace!("do_compile");
-    let exe_path = which_in(exe, path, cwd)?;
+    let exe_path = which_in(exe, path, cwd)
+        .with_context(|| format!("cannot find compiler {}", Path::new(exe).display()))?;
     let res = request_compile(&mut conn, &exe_path, &cmdline, cwd, env_vars)?;
     handle_compile_response(
         creator, runtime, &mut conn, res, &exe_path, cmdline, cwd, stdout, stderr,
@@ -740,7 +749,8 @@ where
     C: CommandCreatorSync + Clone + Send + Sync + 'static,
 {
     trace!("do_compile_client_side");
-    let exe_path = which_in(exe, path, cwd)?;
+    let exe_path = which_in(exe, path, cwd)
+        .with_context(|| format!("cannot find compiler {}", Path::new(exe).display()))?;
     let storage = IpcStorage::connect(conn)?;
     let conn_arc = storage.conn();
     let (tx, _rx) = futures::channel::mpsc::channel(1);
@@ -813,7 +823,8 @@ pub fn run_command(cmd: Command) -> Result<i32> {
                 && explicit_clang_pch_producer(Path::new(exe), cmdline)))
     {
         let role = if is_lld(Path::new(exe)) { "linker" } else { "compiler" };
-        let executable = which_in(exe, env::var_os("PATH"), cwd)?;
+        let executable = which_in(exe, env::var_os("PATH"), cwd)
+            .with_context(|| format!("cannot find {role} {}", Path::new(exe).display()))?;
         debug!("Running {role} directly: {}", executable.display());
         let status = process::Command::new(&executable)
             .args(cmdline)
@@ -839,7 +850,7 @@ pub fn run_command(cmd: Command) -> Result<i32> {
     match cmd {
         Command::ShowStats(fmt, advanced) => {
             trace!("Command::ShowStats({:?})", fmt);
-            let stats = match connect_to_server(&get_addr()) {
+            let stats = match connect_to_server(&get_addr()?) {
                 Ok(srv) => request_stats(srv).context("failed to get stats from server")?,
                 // If there is no server, spawning a new server would start with zero stats
                 // anyways, so we can just return (mostly) empty stats directly.
@@ -878,7 +889,8 @@ pub fn run_command(cmd: Command) -> Result<i32> {
         }
         Command::InternalStartServer => {
             trace!("Command::InternalStartServer");
-            if env::var("SCCACHE_ERROR_LOG").is_ok() {
+            // An empty value means no error log, not a server that cannot start.
+            if env::var("SCCACHE_ERROR_LOG").is_ok_and(|name| !name.is_empty()) {
                 let f = create_error_log()?;
                 #[cfg(not(windows))]
                 let preserve = [f.as_raw_fd()];
@@ -891,7 +903,7 @@ pub fn run_command(cmd: Command) -> Result<i32> {
                 // We aren't asking for a log file
                 daemonize(&[])?;
             }
-            server::start_server(config, &get_addr())?;
+            server::start_server(config, &get_addr()?)?;
         }
         Command::StartServer => {
             trace!("Command::StartServer");
@@ -910,13 +922,13 @@ pub fn run_command(cmd: Command) -> Result<i32> {
         Command::StopServer => {
             trace!("Command::StopServer");
             println!("Stopping sccache server...");
-            let server = connect_to_server(&get_addr()).context("couldn't connect to server")?;
+            let server = connect_to_server(&get_addr()?).context("couldn't connect to server")?;
             let stats = request_shutdown(server)?;
             stats.print(false);
         }
         Command::ZeroStats => {
             trace!("Command::ZeroStats");
-            let conn = connect_or_start_server(&get_addr(), startup_timeout)?;
+            let conn = connect_or_start_server(&get_addr()?, startup_timeout)?;
             request_zero_stats(conn).context("couldn't zero stats on server")?;
             eprintln!("Statistics zeroed.");
         }
@@ -978,7 +990,7 @@ pub fn run_command(cmd: Command) -> Result<i32> {
         ),
         Command::DistStatus => {
             trace!("Command::DistStatus");
-            let srv = connect_or_start_server(&get_addr(), startup_timeout)?;
+            let srv = connect_or_start_server(&get_addr()?, startup_timeout)?;
             let status =
                 request_dist_status(srv).context("failed to get dist-status from server")?;
             serde_json::to_writer(&mut io::stdout(), &status)?;
@@ -1032,7 +1044,7 @@ pub fn run_command(cmd: Command) -> Result<i32> {
                 });
 
             let jobserver = Client::new();
-            let conn = connect_or_start_server(&get_addr(), startup_timeout)?;
+            let conn = connect_or_start_server(&get_addr()?, startup_timeout)?;
             if config.client_side_mode {
                 // Under make -jN each CLI process gets only 2 worker threads;
                 // one for preprocessing/compilation and one for IPC.  The

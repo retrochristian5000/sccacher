@@ -105,3 +105,57 @@ fn test_server_starts_when_parent_ignores_sigchld() {
         String::from_utf8_lossy(&stopped.stderr)
     );
 }
+
+#[test]
+fn test_invalid_server_port_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    for value in ["notaport", "0", "70000"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sccache"))
+            .arg("--show-stats")
+            .env("SCCACHE_SERVER_PORT", value)
+            .env("SCCACHE_DIR", tmp.path().join("cache"))
+            .env("SCCACHE_CONF", tmp.path().join("missing.toml"))
+            .env_remove("SCCACHE_SERVER_UDS")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{value}: {stderr}");
+        assert!(
+            stderr.contains("SCCACHE_SERVER_PORT must be a port number from 1 to 65535"),
+            "{value}: {stderr}"
+        );
+    }
+}
+
+#[test]
+#[serial_test::serial]
+#[cfg(unix)]
+fn test_empty_error_log_does_not_stop_the_server() {
+    let tmp = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let run = |arg: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sccache"))
+            .arg(arg)
+            .env("SCCACHE_SERVER_PORT", &port)
+            .env("SCCACHE_ERROR_LOG", "")
+            .env("SCCACHE_DIR", tmp.path().join("cache"))
+            .env("SCCACHE_CONF", tmp.path().join("missing.toml"))
+            .env_remove("SCCACHE_SERVER_UDS")
+            .env_remove("SCCACHE_NO_DAEMON")
+            .output()
+            .unwrap()
+    };
+    let started = run("--start-server");
+    let stopped = run("--stop-server");
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(stopped.status.success());
+}
