@@ -36,6 +36,10 @@ server_startup_timeout_ms = 10000
 #
 # Path matching is case-insensitive on Windows and case-sensitive on other OSes.
 #
+# On other OSes a basedir that exists is also matched by its physical
+# spelling, with symlinks resolved, since compilers write resolved paths.
+# On macOS, /var, /tmp and /etc are symlinks into /private.
+#
 # Applies to the preprocessed source and to the compiler arguments
 # alike, so that a flag naming the tree, such as
 # -ffile-prefix-map=/home/user/project=., does not tie the cache
@@ -204,7 +208,7 @@ Note that some env variables may need sccache server restart to take effect.
 
 * `SCCACHE_ALLOW_CORE_DUMPS` to enable core dumps by the server
 * `SCCACHE_CONF` configuration file path
-* `SCCACHE_BASEDIRS` base directory (or directories) to strip from paths for cache key computation. This is similar to ccache's `CCACHE_BASEDIR` and enables cache hits across different absolute paths when compiling the same source code. Multiple directories can be separated by `;` on Windows hosts and by `:` on any other operating system. When multiple directories are specified, the longest matching prefix is used. Path matching is **case-insensitive** on Windows and **case-sensitive** on other operating systems. Environment variable takes precedence over file configuration. Only absolute paths are supported; relative paths will cause an error and prevent the server from start.
+* `SCCACHE_BASEDIRS` base directory (or directories) to strip from paths for cache key computation. This is similar to ccache's `CCACHE_BASEDIR` and enables cache hits across different absolute paths when compiling the same source code. Multiple directories can be separated by `;` on Windows hosts and by `:` on any other operating system. When multiple directories are specified, the longest matching prefix is used. Path matching is **case-insensitive** on Windows and **case-sensitive** on other operating systems. On other operating systems a directory that exists is also matched by its physical spelling with symlinks resolved, such as `/private/var/folders/...` for `/var/folders/...` on macOS. Environment variable takes precedence over file configuration. Only absolute paths are supported; relative paths will cause an error and prevent the server from start.
 * `SCCACHE_CACHED_CONF`
 * `SCCACHE_DIST_CLIENT_CACHE_DIR` distributed toolchain cache directory; overrides `[dist].cache_dir` from the configuration file.
 * `SCCACHE_IDLE_TIMEOUT` how long the local daemon process waits for more client requests before exiting, in seconds. Set to `0` to run sccache permanently
