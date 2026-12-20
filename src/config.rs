@@ -1413,6 +1413,27 @@ impl Config {
             if !basedirs.contains(&normalized) {
                 basedirs.push(normalized);
             }
+
+            // A basedir is often written the way the shell spells it
+            // ($PWD, $TMPDIR), while compilers and build tools that resolve
+            // their paths write the physical spelling. On macOS /var, /tmp
+            // and /etc are symlinks into /private, so a basedir under
+            // /var/folders never matches the /private/var/folders paths in
+            // preprocessor output, and nothing is stripped. Both spellings
+            // name the same directory, so also strip the physical one.
+            #[cfg(not(target_os = "windows"))]
+            if let Some(physical) = std::fs::canonicalize(p_norm.to_string())
+                .ok()
+                .and_then(|path| path.to_str().map(str::to_owned))
+            {
+                let mut physical = physical.into_bytes();
+                if physical.last() != Some(&b'/') {
+                    physical.push(b'/');
+                }
+                if !basedirs.contains(&physical) {
+                    basedirs.push(physical);
+                }
+            }
         }
 
         if !basedirs.is_empty() && log::log_enabled!(log::Level::Debug) {
@@ -1870,6 +1891,81 @@ fn config_overrides() {
             basedirs: vec![],
             client_side_mode: false,
         }
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn config_basedirs_add_physical_spelling_of_symlinked_dir() {
+    // macOS reaches /var/folders through the /var -> /private/var symlink.
+    let temp = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(temp.path())
+        .unwrap()
+        .join("private-var");
+    std::fs::create_dir(&real).unwrap();
+    let link = temp.path().join("var");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let project = link.join("proj");
+    std::fs::create_dir(&project).unwrap();
+
+    let file_conf = FileConfig {
+        cache: Default::default(),
+        dist: Default::default(),
+        server_startup_timeout_ms: None,
+        basedirs: vec![project.to_str().unwrap().to_string()],
+        client_side_mode: false,
+    };
+    let config = Config::from_env_and_file_configs(
+        EnvConfig {
+            cache: Default::default(),
+            basedirs: None,
+            dist_cache_dir: None,
+            client_side_mode: None,
+        },
+        file_conf,
+    )
+    .unwrap();
+    let logical = format!("{}/", project.to_str().unwrap()).into_bytes();
+    let physical = format!("{}/", real.join("proj").to_str().unwrap()).into_bytes();
+    assert_eq!(config.basedirs, vec![logical, physical.clone()]);
+
+    // Preprocessor output that uses the physical spelling is now stripped.
+    let mut input = b"# 1 \"".to_vec();
+    input.extend_from_slice(&physical);
+    input.extend_from_slice(b"src/a.h\"\n");
+    assert_eq!(
+        &*crate::util::strip_basedirs(&input, &config.basedirs),
+        b"# 1 \"src/a.h\"\n"
+    );
+
+    // A basedir that does not exist yet keeps its single spelling, and a
+    // basedir with no symlinks is not duplicated.
+    let file_conf = FileConfig {
+        cache: Default::default(),
+        dist: Default::default(),
+        server_startup_timeout_ms: None,
+        basedirs: vec![
+            real.join("missing").to_str().unwrap().to_string(),
+            real.to_str().unwrap().to_string(),
+        ],
+        client_side_mode: false,
+    };
+    let config = Config::from_env_and_file_configs(
+        EnvConfig {
+            cache: Default::default(),
+            basedirs: None,
+            dist_cache_dir: None,
+            client_side_mode: None,
+        },
+        file_conf,
+    )
+    .unwrap();
+    assert_eq!(
+        config.basedirs,
+        vec![
+            format!("{}/", real.join("missing").to_str().unwrap()).into_bytes(),
+            format!("{}/", real.to_str().unwrap()).into_bytes(),
+        ]
     );
 }
 
