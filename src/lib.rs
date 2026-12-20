@@ -46,6 +46,8 @@ mod crash_signal;
 #[cfg(target_os = "macos")]
 mod darwin_mcontext;
 pub mod dist;
+#[cfg(unix)]
+mod inherited_signals;
 mod jobserver;
 pub mod lru_disk_cache;
 #[cfg(target_os = "macos")]
@@ -77,6 +79,8 @@ pub const LOGGING_ENV: &str = "SCCACHE_LOG";
 
 pub fn main() {
     init_logging();
+    #[cfg(unix)]
+    inherited_signals::reset_ignored_child_signal();
 
     let command = match cmdline::try_parse() {
         Ok(cmd) => cmd,

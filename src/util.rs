@@ -968,6 +968,7 @@ pub fn daemonize(preserve_fds: &[std::os::unix::io::RawFd]) -> Result<()> {
         Ok(ref val) if val == "1" => {}
         _ => {
             Daemonize::new().start().context("failed to daemonize")?;
+            crate::inherited_signals::reset_for_daemon();
         }
     }
 

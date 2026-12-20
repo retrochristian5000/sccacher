@@ -75,6 +75,33 @@ fn bypass_preserves_compiler_signal() {
 }
 
 #[test]
+fn bypass_waits_for_compiler_when_parent_ignores_sigchld() {
+    use std::os::unix::process::CommandExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let compiler = tmp.path().join("compiler");
+    fs::write(&compiler, "#!/bin/sh\nexit 23\n").unwrap();
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sccache"));
+    command.arg(&compiler).arg("-c").env("SCCACHE_BYPASS", "1");
+    // SAFETY: signal() is async-signal-safe and only changes the child.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(23),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn pch_producer_bypass_is_opt_in_and_preserves_consumers() {
     let tmp = tempfile::tempdir().unwrap();
     let compiler = tmp.path().join("clang++");
