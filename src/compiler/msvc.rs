@@ -787,6 +787,7 @@ pub fn parse_arguments(
                 | Some(TooHardFlag)
                 | Some(XClang(_))
                 | Some(ClangModuleOutput(_))
+                | Some(ProfileGenerateWithPath(_))
                 | Some(ExtraHashFileClangModuleFile(_))
                 | Some(ModuleOnlyFlag)
                 | Some(IntegratedAs)
@@ -1984,6 +1985,19 @@ mod test {
             assert!(common_args.is_empty());
             assert!(!msvc_show_includes);
         }
+    }
+
+    #[test]
+    fn test_parse_arguments_pgo_clang_cl_still_bypasses_named_profiles() {
+        assert_eq!(
+            CompilerArguments::CannotCache("-fprofile-instr-generate=", None),
+            parse_arguments_clang(ovec![
+                "-c",
+                "-Fofoo.obj",
+                "-clang:-fprofile-instr-generate=foo.profraw",
+                "foo.c"
+            ])
+        );
     }
 
     #[test]

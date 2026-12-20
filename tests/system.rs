@@ -736,6 +736,55 @@ fn test_gcc_clang_depfile(compiler: Compiler, tempdir: &Path) {
     assert_ne!(first, second);
 }
 
+#[test_case(true ; "with preprocessor cache")]
+#[test_case(false ; "without preprocessor cache")]
+#[serial]
+#[cfg(unix)]
+fn test_clang_named_instrumentation_profile(preprocessor_cache_mode: bool) {
+    let Ok(clang) = which("clang") else {
+        eprintln!("clang not installed, skipping instrumentation profile test");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let tempdir = dir.path();
+    let config = sccache_client_cfg(tempdir, preprocessor_cache_mode);
+    write_json_cfg(tempdir, "sccache-cfg.json", &config);
+    stop_local_daemon();
+    start_local_daemon(
+        &tempdir.join("sccache-cfg.json"),
+        &tempdir.join("sccache-cached-cfg"),
+    );
+    let src = "named_profile.c";
+    let output = "named_profile.o";
+    write_source(tempdir, src, "int named_profile(void) { return 42; }\n");
+    let compile = |profile| {
+        sccache_command()
+            .args(compile_cmdline(
+                "clang",
+                &clang,
+                src,
+                output,
+                vec![format!("-fprofile-instr-generate={profile}").into()],
+            ))
+            .current_dir(tempdir)
+            .assert()
+            .success();
+        let bytes = fs::read(tempdir.join(output)).unwrap();
+        fs::remove_file(tempdir.join(output)).unwrap();
+        bytes
+    };
+
+    let first = compile("profiles/first file-%m.profraw");
+    assert_eq!(first, compile("profiles/first file-%m.profraw"));
+    assert_ne!(first, compile("profiles/second file-%m.profraw"));
+    assert!(!tempdir.join("profiles").exists());
+    get_stats(|info| {
+        assert_eq!(1, info.stats.cache_hits.all());
+        assert_eq!(2, info.stats.cache_misses.all());
+    });
+    stop_local_daemon();
+}
+
 fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_cache_mode: bool) {
     if compiler.name != "clang++" {
         test_basic_compile(compiler.clone(), tempdir);

@@ -119,6 +119,12 @@ jobs:
       - name: Check Clang architecture-scoped argument bypass
         run: cargo test --locked --no-default-features --lib test_parse_arguments_arch_scoped
 
+      - name: Check named Clang instrumentation profiles
+        run: |
+          clang --version
+          cargo test --locked --no-default-features --lib test_parse_arguments_pgo_
+          cargo test --locked --no-default-features --test system test_clang_named_instrumentation_profile
+
       - name: Check full-width duration statistics
         run: |
           cargo test --locked --no-default-features --lib test_average_duration_full_width

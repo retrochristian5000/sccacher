@@ -258,8 +258,8 @@ counted_array!(pub static ARGS: [ArgInfo<gcc::ArgData>; _] = [
     flag!("-fprebuilt-implicit-modules", TooHardFlag),
     take_arg!("-fprebuilt-module-path", OsString, Concatenated, TooHard),
     flag!("-fprofile-instr-generate", ProfileGenerate),
-    // The joined form must not bypass profile-generation bookkeeping.
-    take_arg!("-fprofile-instr-generate=", OsString, Concatenated, TooHard),
+    // The instrumented program writes the profile at runtime, not Clang.
+    take_arg!("-fprofile-instr-generate=", OsString, Concatenated, ProfileGenerateWithPath),
     // Note: the PathBuf argument is optional
     take_arg!("-fprofile-instr-use", PathBuf, Concatenated(b'='), ClangProfileUse),
     take_arg!("-fprofile-list", PathBuf, Concatenated(b'='), ExtraHashFile),
@@ -1304,6 +1304,23 @@ mod test {
     }
 
     #[test]
+    fn test_parse_arguments_pgo_instrumentation_output() {
+        let a = parses!(
+            "-c",
+            "foo.c",
+            "-o",
+            "foo.o",
+            "-fprofile-instr-generate=profiles/output file-%m.profraw"
+        );
+        assert!(a.profile_generate);
+        assert_eq!(
+            a.common_args,
+            ovec!["-fprofile-instr-generate=profiles/output file-%m.profraw"]
+        );
+        assert!(a.extra_hash_files.is_empty());
+    }
+
+    #[test]
     fn test_parse_arguments_pgo_cancellation() {
         assert_eq!(
             CompilerArguments::CannotCache("-fno-profile-use", None),
@@ -1528,7 +1545,6 @@ mod test {
             (&["-serialize-diagnostics", "foo.dia"], "-serialize-diagnostics"),
             (&["-Xclang", "-serialize-diagnostic-file", "-Xclang", "foo.dia"], "-serialize-diagnostic-file"),
             (&["-fprofile-generate=profiles"], "-fprofile-generate="),
-            (&["-fprofile-instr-generate=profiles/foo.profraw"], "-fprofile-instr-generate="),
             (&["--symbol-graph-dir=/tmp/sg"], "--symbol-graph-dir"),
             (&["-MJ", "compile_commands.json"], "-MJ"),
             (&["-dependency-dot", "deps.dot"], "-dependency-dot"),
