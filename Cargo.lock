@@ -3103,7 +3103,7 @@ dependencies = [
  "ctor",
  "libc",
  "log",
- "rand 0.8.8",
+ "rand 0.10.2",
  "simplelog",
 ]
 
@@ -3720,7 +3720,7 @@ dependencies = [
  "opendal-layer-logging",
  "openssl",
  "predicates",
- "rand 0.8.8",
+ "rand 0.10.2",
  "regex",
  "reqwest 0.13.4",
  "rouille",
